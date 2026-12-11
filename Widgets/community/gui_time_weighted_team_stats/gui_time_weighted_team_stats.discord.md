@@ -10,7 +10,7 @@ Install via the chobby included plugins downloader
 ### __Scripted Automatic__
 On Windows with BAR installed in the default location open powershell and run:
 ```pwsh
-$n="gui_time_weighted_team_stats"; $d="$env:LOCALAPPDATA\Programs\Beyond-All-Reason\data\LuaUI\Widgets\$n"; $u="https://raw.githubusercontent.com/tetrisface/community-widgets/main/$n"; New-Item -ItemType Directory -Force "$d\include" | Out-Null; Remove-Item "$d\$n.rml","$d\$n.rcss" -ErrorAction SilentlyContinue; "$n.lua",'include/theme.lua','include/controls.lua','include/layout.lua','include/graph_model.lua','include/paint.lua','include/render.lua'|%{iwr "$u/$_" -OutFile "$d\$_"}
+$n="gui_time_weighted_team_stats"; $d="$env:LOCALAPPDATA\Programs\Beyond-All-Reason\data\LuaUI\Widgets\$n"; $u="https://raw.githubusercontent.com/tetrisface/community-widgets/main/$n"; New-Item -ItemType Directory -Force "$d\include" | Out-Null; Remove-Item "$d\$n.rml","$d\$n.rcss" -ErrorAction SilentlyContinue; "$n.lua",'include/stats_engine.lua','include/live.lua','include/theme.lua','include/controls.lua','include/layout.lua','include/graph_model.lua','include/paint.lua','include/render.lua'|%{iwr "$u/$_" -OutFile "$d\$_"}
 ```
 ### __Manual__
 1. Open `%LOCALAPPDATA%\Programs\Beyond-All-Reason\data\LuaUI\Widgets`
@@ -27,8 +27,10 @@ LuaUI/
          ├─ controls.lua
          ├─ graph_model.lua
          ├─ layout.lua
+         ├─ live.lua
          ├─ paint.lua
          ├─ render.lua
+         ├─ stats_engine.lua
          └─ theme.lua
 ```
 # 2. Enable
@@ -49,6 +51,7 @@ You can also ask for help here or in:
 - Ally team selector to isolate one team in the graph; separator between ally groups in grouped table mode
 - Drag to move, resizable panel, configurable window aggregation (1x/2x/4x/8x — higher options only appear when there is enough data)
 - Hover dropdowns for graph mode, values, grouping, team, window size and curve smoothness, each option explained; on a narrow panel they fold into one options menu
+- **Live**: between the engine's 15-second snapshots, the table updates every second and the graph runs right up to now
 - Drawn with plain OpenGL: no RmlUi needed
 
 # TROUBLESHOOTING / Problems installing or running

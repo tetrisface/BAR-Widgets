@@ -11,4 +11,5 @@ Raw totals lie. In a long game the last 5 minutes of eco output can make the fir
 - Ally team selector to isolate one team in the graph; separator between ally groups in grouped table mode
 - Drag to move, resizable panel, configurable window aggregation (1x/2x/4x/8x — higher options only appear when there is enough data)
 - Hover dropdowns for graph mode, values, grouping, team, window size and curve smoothness, each option explained; on a narrow panel they fold into one options menu
+- **Live**: between the engine's 15-second snapshots, the table updates every second and the graph runs right up to now
 - Drawn with plain OpenGL: no RmlUi needed

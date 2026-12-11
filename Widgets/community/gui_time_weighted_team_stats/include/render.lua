@@ -242,6 +242,13 @@ function Render.Over(ctx, L)
 	Paint.Grip(L.width - inset, L.height - inset, S.grip * L.s, max(1, floor(S.gripLine * L.s + 0.5)), C.grip, C.gripShadow)
 end
 
+--- The width of a graph axis label's tag.
+local function AxisLabelWidth(ctx, gs, text)
+	local S = ctx.theme.size
+	return floor(ctx.measure('numStrong', text, S.graphLabelSize * gs) + 0.5) + 2 * floor(S.axisPadX * gs + 0.5)
+end
+Render.AxisLabelWidth = AxisLabelWidth
+
 --- A graph axis label on a dark tag, so it reads over any band colour. `ax` and `ay` pick the
 --- anchor: 0 puts the tag's left or top edge at (x, y), 1 its right or bottom edge. With
 --- `minX` and `maxX`, the tag slides to stay between them. Allocation free, as the crosshair
@@ -250,7 +257,7 @@ local function AxisLabel(ctx, gs, text, x, y, ax, ay, minX, maxX)
 	local Paint, C, S = ctx.paint, ctx.theme.color, ctx.theme.size
 	local size = S.graphLabelSize * gs
 	local padX = floor(S.axisPadX * gs + 0.5)
-	local w = floor(ctx.measure('numStrong', text, size) + 0.5) + 2 * padX
+	local w = AxisLabelWidth(ctx, gs, text)
 	local h = floor(size * S.lineHeight + 2 * S.axisPadY * gs + 0.5)
 	local x1, y1 = floor(x - ax * w + 0.5), floor(y - ay * h + 0.5)
 	if minX then
@@ -260,74 +267,120 @@ local function AxisLabel(ctx, gs, text, x, y, ax, ay, minX, maxX)
 	Paint.Text('numStrong', text, x1 + padX, y1 + h / 2, size, C.axisText, 'vo')
 end
 
---- The graph: background, grid, bands or lines, and axis labels.
---- @param shape table|nil From GraphModel.Build
---- @param info table colors (by band), overlay, yLabels (4, bottom to top)
-function Render.Graph(ctx, L, shape, info)
-	local Paint, T, C, S = ctx.paint, ctx.theme, ctx.theme.color, ctx.theme.size
-	local g = L.graph
-	local gs = L.gs
-	local gx1, gy1, gx2, gy2 = g.x1, g.y1, g.x2, g.y2
-	local gw, gh = gx2 - gx1, gy2 - gy1
+-- Where sample `i` (counted over the whole graph) of a shape sits in time, in windows from the
+-- first knot: knots sit a window apart, except the last, the live point, which sits only
+-- `lastGap` of the way into its window.
+local function sampleTime(shape, i)
+	local pos = (i - 1) / shape.steps
+	local lastStart = shape.gaps - 1
+	if pos > lastStart then
+		pos = lastStart + (pos - lastStart) * shape.lastGap
+	end
+	return pos
+end
 
-	Paint.Rect(gx1, gy1, gx2, gy2, C.graphFill)
+--- The time a shape spans, in windows: from its first knot to now.
+function Render.GraphSpan(shape)
+	return max(shape.gaps - 1 + shape.lastGap, 1e-3)
+end
+
+--- The graph's background and grid.
+function Render.GraphBack(ctx, L)
+	local Paint, C, S = ctx.paint, ctx.theme.color, ctx.theme.size
+	local g = L.graph
+	local gw = g.x2 - g.x1
+	Paint.Rect(g.x1, g.y1, g.x2, g.y2, C.graphFill)
 	local dash, gap = max(1, S.gridDash * L.s), max(1, S.gridGap * L.s)
 	for i = 1, 3 do
-		local x = floor(gx1 + gw * i / 4) + 0.5
-		Paint.DashedLine(x, gy1, x, gy2, dash, gap, C.grid)
+		local x = floor(g.x1 + gw * i / 4) + 0.5
+		Paint.DashedLine(x, g.y1, x, g.y2, dash, gap, C.grid)
 	end
+end
 
-	if shape then
-		local n = shape.samples
-		local xs = {}
+--- A shape's bands or lines over its samples `first`..`last` (counted over the whole graph;
+--- default: all the shape has). Horizontally they sit in time, in windows from the first knot:
+--- the caller stretches them over the graph's width, so now stays at its right edge as the
+--- window in progress grows, without rebuilding them.
+--- @param shape table|nil From GraphModel.Build
+--- @param info table colors (by band), overlay
+function Render.GraphBands(ctx, L, shape, info, first, last)
+	if not shape then
+		return
+	end
+	local Paint, T = ctx.paint, ctx.theme
+	local g = L.graph
+	local gh = g.y2 - g.y1
+	first = first or shape.firstSample
+	last = last or shape.firstSample + shape.samples - 1
+	local n = last - first + 1
+	if n < 2 then
+		return
+	end
+	local offset = first - shape.firstSample
+	local xs = {}
+	for k = 1, n do
+		xs[k] = sampleTime(shape, first + k - 1)
+	end
+	for b, band in ipairs(shape.bands) do
+		local c = info.colors[b]
+		local lo, up = {}, {}
 		for k = 1, n do
-			xs[k] = gx1 + (k - 1) / (n - 1) * gw
+			lo[k] = g.y2 - band.lo[offset + k] * gh
+			up[k] = g.y2 - band.up[offset + k] * gh
 		end
-		for b, band in ipairs(shape.bands) do
-			local c = info.colors[b]
-			local lo, up = {}, {}
-			for k = 1, n do
-				lo[k] = gy2 - band.lo[k] * gh
-				up[k] = gy2 - band.up[k] * gh
-			end
-			if info.overlay then
-				local fill = { c[1], c[2], c[3], T.overlay.fillAlpha }
-				Paint.Band(xs, lo, up, n, fill, fill)
-				Paint.Polyline(xs, up, n, mix(c, 1, T.overlay.lineLighten), T.overlay.lineWidth * gs)
-			else
-				local fill = { c[1], c[2], c[3], T.band.alpha }
-				Paint.Band(xs, lo, up, n, fill, fill)
-			end
+		if info.overlay then
+			local fill = { c[1], c[2], c[3], T.overlay.fillAlpha }
+			Paint.Band(xs, lo, up, n, fill, fill)
+			Paint.Polyline(xs, up, n, mix(c, 1, T.overlay.lineLighten), T.overlay.lineWidth * L.gs)
+		else
+			local fill = { c[1], c[2], c[3], T.band.alpha }
+			Paint.Band(xs, lo, up, n, fill, fill)
 		end
 	end
+end
+
+--- What sits over the whole graph: the value lines and their labels.
+--- @param info table yLabels (4, bottom to top)
+function Render.GraphFront(ctx, L, info)
+	local Paint, C = ctx.paint, ctx.theme.color
+	local g = L.graph
+	local gs = L.gs
+	local gh = g.y2 - g.y1
 
 	-- The value lines sit over the bands, so the bands cannot hide them.
 	for i = 1, 3 do
-		local y = floor(gy1 + gh * i / 4) + 0.5
-		Paint.Line(gx1, y, gx2, y, C.valueLine)
+		local y = floor(g.y1 + gh * i / 4) + 0.5
+		Paint.Line(g.x1, y, g.x2, y, C.valueLine)
 	end
 
 	local pad = 5 * gs
 	for i = 1, 4 do
-		AxisLabel(ctx, gs, info.yLabels[i], gx1 + pad, gy2 - gh * i / 4 + 3 * gs, 0, 0)
+		AxisLabel(ctx, gs, info.yLabels[i], g.x1 + pad, g.y2 - gh * i / 4 + 3 * gs, 0, 0)
 	end
 	Paint.Flush(ctx.faces, FACE_ORDER, C.outline)
 end
 
---- The crosshair at (x, y) with the value at its height on the left edge and the time beside
---- it on the bottom edge, left of the line when `timeLeft` (the side away from the tooltip).
---- Drawn straight, every frame it shows.
-function Render.Crosshair(ctx, L, x, y, value, time, timeLeft)
+--- The crosshair's lines at (x, y). Drawn straight, every frame it shows, like its labels.
+function Render.Crosshair(ctx, L, x, y)
 	local Paint, C = ctx.paint, ctx.theme.color
+	local g = L.graph
+	local px, py = floor(x) + 0.5, floor(y) + 0.5
+	Paint.Line(px, g.y1, px, g.y2, C.crosshair)
+	Paint.Line(g.x1, py, g.x2, py, C.crosshair)
+end
+
+--- The crosshair's labels: the value at its height on the left edge, and the time beside it on
+--- the bottom edge, left of the line when `timeLeft` (the side away from the tooltip). Drawn over
+--- the tooltip: near the graph's right edge the time only fits where the tooltip is.
+function Render.CrosshairLabels(ctx, L, x, y, value, time, timeLeft)
+	local C = ctx.theme.color
 	local g = L.graph
 	local gs = L.gs
 	local pad, gap = 5 * gs, 2 * gs
 	local px, py = floor(x) + 0.5, floor(y) + 0.5
-	Paint.Line(px, g.y1, px, g.y2, C.crosshair)
-	Paint.Line(g.x1, py, g.x2, py, C.crosshair)
 	AxisLabel(ctx, gs, value, g.x1 + pad, py - gap, 0, 1)
 	AxisLabel(ctx, gs, time, timeLeft and px - gap or px + gap, g.y2 - 4 * gs, timeLeft and 1 or 0, 1, g.x1 + pad, g.x2 - pad)
-	Paint.Flush(ctx.faces, FACE_ORDER, C.outline)
+	ctx.paint.Flush(ctx.faces, FACE_ORDER, C.outline)
 end
 
 --- The size of the window tooltip for these lines.

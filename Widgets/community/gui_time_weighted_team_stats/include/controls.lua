@@ -44,15 +44,15 @@ local function dropdown(id, caption, options, value)
 	return { id = id, caption = caption, options = options, selected = selectedIndex(options, value) }
 end
 
---- Window sizes worth offering: those that still leave at least two windows to draw. The
---- current size always stays listed so the dropdown can show it.
---- @param rawWindowCount number Engine snapshot windows before aggregation (0 = unknown yet)
+--- Window sizes worth offering: those with at least one complete window, which with the live
+--- point makes two to draw. The current size always stays listed so the dropdown can show it.
+--- @param rawWindowCount number Engine snapshot intervals before aggregation (0 = unknown yet)
 --- @param current number
 --- @return table[] options
 function Controls.AggregationOptions(rawWindowCount, current)
 	local options = {}
 	for _, level in ipairs(Controls.AGGREGATION_LEVELS) do
-		if rawWindowCount == 0 or rawWindowCount / level >= 2 or level == current then
+		if rawWindowCount == 0 or rawWindowCount >= level or level == current then
 			options[#options + 1] = { value = level, short = level .. '\195\151', label = level .. '\195\151', hint = AGGREGATION_HINTS[level] }
 		end
 	end
