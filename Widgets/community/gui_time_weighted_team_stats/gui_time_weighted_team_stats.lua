@@ -34,9 +34,6 @@ local spSetConfigString = Spring.SetConfigString
 local spGetViewGeometry = Spring.GetViewGeometry
 local spGetMouseState = Spring.GetMouseState
 
-local Utilities = (BAR and BAR.Utilities) or Spring.Utilities
-local isRaptors = Utilities.Gametype.IsRaptors()
-local isScavengers = Utilities.Gametype.IsScavengers()
 
 local glCreateList = gl.CreateList
 local glCallList = gl.CallList
@@ -196,6 +193,25 @@ local function ReadLiveTotals(teamID, out)
 	return true
 end
 
+--- The ally team the graph shows unless one was picked (see Controls.DefaultAllyTeam). Gadget-run
+--- AI teams are the ones with a Lua AI.
+local function DefaultAllyTeam()
+	local gaiaAllyID = GetGaiaAllyTeamID()
+	local allyTeams = {}
+	for _, allyID in ipairs(spGetAllyTeamList()) do
+		if allyID ~= gaiaAllyID then
+			local teams = spGetTeamList(allyID) or {}
+			local gadgetAI = #teams > 0
+			for _, teamID in ipairs(teams) do
+				local luaAI = Spring.GetTeamLuaAI(teamID)
+				gadgetAI = gadgetAI and luaAI ~= nil and luaAI ~= ''
+			end
+			allyTeams[#allyTeams + 1] = { allyID = allyID, gadgetAI = gadgetAI }
+		end
+	end
+	return Controls.DefaultAllyTeam(allyTeams)
+end
+
 --- Get player name and color for a team.
 --- @param teamID number
 --- @return string name Player or AI name
@@ -257,6 +273,7 @@ local sortKey = 'metalProduced' -- nil = sort by contribution index, or a stat k
 local sortAscending = false
 local groupByAlly = true
 local selectedAllyTeam = nil -- nil = all ally teams shown, or a specific allyTeamID
+local preferredAllyTeam = nil -- the user's own pick, the one saved; nil = all or none yet
 local fontScale1 = 1.4  -- title bar + stat selector buttons
 local fontScale2 = 1.2  -- graph labels, tooltips, guidelines
 local fontScale3 = 1.3  -- table columns and cells
@@ -268,7 +285,6 @@ local loadedPositionFromConfig = false
 local loadedSizeFromConfig = false
 local SELECTED_ALLY_TEAM_CONFIG_KEY = 'WeightedTeamStats_SelectedAllyTeam'
 local SELECTED_ALLY_TEAM_ALL = 'all'
-local SELECTED_ALLY_TEAM_MISSING = '__missing__'
 
 local function ShouldHidePanel()
 	return closedByUser or spIsGUIHidden() or lobbyOverlayActive
@@ -408,13 +424,10 @@ local function SaveSize()
 end
 
 local function DecodeSelectedAllyTeamConfig(value)
-	if value == SELECTED_ALLY_TEAM_MISSING then
-		return nil, false
-	end
 	if value == nil or value == '' or value == SELECTED_ALLY_TEAM_ALL then
-		return nil, true
+		return nil
 	end
-	return tonumber(value), true
+	return tonumber(value)
 end
 
 local function EncodeSelectedAllyTeamConfig(allyID)
@@ -504,12 +517,10 @@ local function LoadUIState()
 	local savedSortKey = spGetConfigString('WeightedTeamStats_SortKey', 'metalProduced')
 	sortKey = savedSortKey ~= '' and savedSortKey or nil
 	sortAscending = spGetConfigString('WeightedTeamStats_SortAscending', 'false') == 'true'
-	local savedAllyTeamRaw = spGetConfigString(SELECTED_ALLY_TEAM_CONFIG_KEY, SELECTED_ALLY_TEAM_MISSING)
-	local savedAllyTeam, hasSavedAllyTeam = DecodeSelectedAllyTeamConfig(savedAllyTeamRaw)
-	selectedAllyTeam = savedAllyTeam
-	if not hasSavedAllyTeam and (isRaptors or isScavengers) then
-		selectedAllyTeam = 0 -- Team 1 (players)
-	end
+	preferredAllyTeam = DecodeSelectedAllyTeamConfig(spGetConfigString(SELECTED_ALLY_TEAM_CONFIG_KEY, SELECTED_ALLY_TEAM_ALL))
+	-- The game's default stands in for "all" without being saved over it, so the next game still
+	-- starts from the user's own pick.
+	selectedAllyTeam = preferredAllyTeam or DefaultAllyTeam()
 end
 
 local function SaveUIState()
@@ -528,7 +539,7 @@ local function SaveUIState()
 	spSetConfigString('WeightedTeamStats_FontScale3', tostring(fontScale3))
 	spSetConfigString('WeightedTeamStats_SortKey', sortKey or '')
 	spSetConfigString('WeightedTeamStats_SortAscending', tostring(sortAscending))
-	spSetConfigString(SELECTED_ALLY_TEAM_CONFIG_KEY, EncodeSelectedAllyTeamConfig(selectedAllyTeam))
+	spSetConfigString(SELECTED_ALLY_TEAM_CONFIG_KEY, EncodeSelectedAllyTeamConfig(preferredAllyTeam))
 end
 
 --- The graph-only ratio stats of window `w`: damage share over resource share, and damage dealt
@@ -881,7 +892,7 @@ local function BuildTableModel()
 			end
 		end
 		if not found and HasSelectableAllyTeams() and not IsSelectableAllyTeam(selectedAllyTeam) then
-			selectedAllyTeam = nil
+			selectedAllyTeam = DefaultAllyTeam()
 		end
 	end
 
@@ -1397,6 +1408,7 @@ local function ApplyOption(id, value)
 		dataDirty = true
 	elseif id == 'selectedAllyTeam' then
 		selectedAllyTeam = value or nil -- `false` is the "all teams" option
+		preferredAllyTeam = selectedAllyTeam
 		dataDirty = true
 	elseif id == 'windowAggregation' then
 		windowAggregation = value

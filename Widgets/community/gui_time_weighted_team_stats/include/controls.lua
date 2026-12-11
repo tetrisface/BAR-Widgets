@@ -59,6 +59,18 @@ function Controls.AggregationOptions(rawWindowCount, current)
 	return options
 end
 
+--- The ally team the graph shows unless one was picked: against a gadget-run AI (raptors,
+--- scavengers and the like) with no third side, the players', so the AI's unlimited economy does
+--- not fill half the graph. Otherwise nil: all of them.
+--- @param allyTeams table[] { allyID, gadgetAI } for each ally team but gaia's
+--- @return number|nil allyID
+function Controls.DefaultAllyTeam(allyTeams)
+	if #allyTeams ~= 2 or allyTeams[1].gadgetAI == allyTeams[2].gadgetAI then
+		return nil
+	end
+	return allyTeams[1].gadgetAI and allyTeams[2].allyID or allyTeams[1].allyID
+end
+
 --- "All teams" first, then each ally team in ID order.
 --- @param allyIDs number[]
 --- @return table[] options
