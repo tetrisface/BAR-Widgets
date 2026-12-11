@@ -1,0 +1,186 @@
+-- Look of the Time Weighted Team Stats panel: glass chrome that stays colourless so team colours
+-- are the only colour, with one aqua accent for whatever is active.
+-- Sizes are design pixels for a 1440 px tall view at ui_scale 1. The widget multiplies them by
+-- its view scale and by the font scale of the area they belong to.
+
+local function rgba(r, g, b, a)
+	return { r / 255, g / 255, b / 255, a or 1 }
+end
+
+local function white(a)
+	return { 1, 1, 1, a }
+end
+
+local Theme = {}
+
+Theme.color = {
+	accent = rgba(77, 240, 200),
+	accentFill = rgba(77, 240, 200, 0.13),
+
+	panelTop = rgba(26, 31, 40, 0.86), -- dense enough at the header for the title over bright ground
+	panelBottom = rgba(12, 15, 21, 0.82),
+	panelEdge = white(0.08),
+	panelHighlight = white(0.13),
+
+	title = rgba(244, 247, 250),
+	control = rgba(174, 184, 196),
+	controlHover = white(1),
+	hoverFill = white(0.10),
+	toggleOff = rgba(77, 87, 101),
+	close = rgba(138, 148, 161),
+	closeHover = rgba(255, 122, 110),
+
+	stripFill = white(0.035),
+	stripLine = white(0.09),
+	tab = rgba(123, 134, 148),
+	tabHover = rgba(207, 215, 223),
+	tabOn = white(1),
+
+	graphFill = { 0, 0, 0, 0.3 },
+	grid = white(0.11),
+	valueLine = white(0.24),
+	axisText = white(0.8),
+	axisFill = { 0, 0, 0, 0.48 },
+	crosshair = rgba(235, 245, 255, 0.62),
+
+	view = rgba(138, 148, 161),
+	viewHover = rgba(223, 229, 236),
+
+	thead = rgba(116, 128, 141),
+	name = white(1),
+	value = rgba(170, 180, 190),
+	valueOn = white(1),
+	empty = rgba(123, 134, 148),
+
+	menuShadow = { 0, 0, 0, 0.07 },
+	menuFill = rgba(19, 23, 30, 0.97),
+	menuEdge = white(0.10),
+	menuCaption = rgba(183, 192, 203, 0.5),
+	menuItem = rgba(183, 192, 203),
+	menuItemOn = white(1),
+	menuHint = rgba(183, 192, 203, 0.55),
+	menuItemHover = white(0.09),
+
+	tipFill = rgba(17, 21, 28, 0.9),
+	tipEdge = white(0.11),
+	tipName = rgba(197, 206, 216),
+	tipValue = white(1),
+
+	grip = rgba(223, 231, 238, 0.85),
+	gripShadow = { 0, 0, 0, 0.75 },
+	outline = { 0, 0, 0, 0.8 },
+}
+
+-- Row background: the team colour fades out to a faint white over the row's width.
+-- Each stop is { position, colourSource, alpha }; colourSource 'team' or 'white'.
+Theme.wash = {
+	{ 0, 'team', 0.36 },
+	{ 0.42, 'team', 0.08 },
+	{ 0.70, 'white', 0.028 },
+	{ 1, 'white', 0.028 },
+}
+Theme.washHover = {
+	{ 0, 'team', 0.60 },
+	{ 0.55, 'team', 0.20 },
+	{ 1, 'white', 0.08 },
+}
+
+Theme.band = { alpha = 0.95 }
+Theme.overlay = { fillAlpha = 0.2, lineLighten = 0.15, lineWidth = 1.6 }
+
+Theme.size = {
+	corner = 4,
+	lineHeight = 1.15,
+
+	headerH = 31,
+	headPadL = 10,
+	headPadR = 6,
+	headGap = 8,
+	titleSize = 13,
+	dropSize = 10,
+	dropH = 20,
+	dropPadX = 5,
+	dropGap = 2,
+	dropRadius = 6,
+	chevW = 6,
+	chevH = 3.5,
+	chevGap = 4,
+	toggle = 21,
+	toggleGap = 2,
+	icon = 11,
+
+	tabsH = 26,
+	tabSize = 10.5,
+	underline = 2,
+	underlineInset = 0.14,
+	arrowW = 6,
+	arrowH = 4,
+	arrowGap = 3,
+
+	emptyH = 36,
+	emptySize = 11,
+
+	graphMinH = 80,
+	graphLabelSize = 10.5,
+	axisPadX = 4,
+	axisPadY = 1.5,
+	gridDash = 2,
+	gridGap = 3,
+
+	viewsH = 20,
+	viewSize = 10,
+	theadH = 18,
+	theadSize = 9,
+	playerPadL = 12,
+	rowH = 18,
+	rowGap = 1,
+	groupGap = 6,
+	rowSize = 10.5,
+	swatch = 4,
+	namePadL = 8,
+	nameGap = 8,
+	rowPadR = 8,
+	nameMinW = 98,
+	effW = 40,
+	resW = 58,
+
+	grip = 9,
+	gripLine = 2,
+	gripInset = 4,
+	gripHit = 16,
+
+	menuMinW = 178,
+	menuRadius = 10,
+	menuShadow = 4,
+	menuGap = 5,
+	menuPadX = 4,
+	menuPadBottom = 5,
+	captionSize = 8,
+	captionPadTop = 8,
+	captionPadBottom = 4,
+	itemPadX = 8,
+	itemPadY = 6,
+	itemMark = 12,
+	itemMarkGap = 6,
+	itemLabelSize = 11,
+	itemHintSize = 9,
+	itemHintGap = 2,
+	itemRadius = 6,
+	settingsPad = 8,
+	settingsRowGap = 4,
+	settingsChipsW = 220,
+
+	tipSize = 11.65,
+	tipPadX = 9,
+	tipPadY = 7,
+	tipLineH = 15.35,
+	tipMinW = 152,
+	tipRadius = 9,
+	tipDot = 7.35,
+	tipDotGap = 5,
+	tipColGap = 14,
+	tipOffset = 12,
+	tipTop = 4,
+}
+
+return Theme

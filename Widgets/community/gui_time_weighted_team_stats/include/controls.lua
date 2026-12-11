@@ -1,0 +1,128 @@
+-- The header dropdowns and the stat selection rules. Pure Lua: no Spring or GL.
+
+local Controls = {}
+
+Controls.GRAPH_ONLY = { dmgEff = true, dmgPerRes = true }
+
+Controls.AGGREGATION_LEVELS = { 1, 2, 4, 8 }
+
+local GRAPH_MODE_OPTIONS = {
+	{ value = 'normalized', short = 'Norm', label = 'Normalized', hint = 'Stack always fills 100%' },
+	{ value = 'absolute', short = 'Abs', label = 'Absolute', hint = 'Stack height is raw activity' },
+	{ value = 'overlay', short = 'Lines', label = 'Lines', hint = 'Each player on their own' },
+}
+
+local DEFLATION_OPTIONS = {
+	{ value = true, short = 'Weighted', label = 'Time weighted', hint = 'Adjusted for eco growth' },
+	{ value = false, short = 'Raw', label = 'Raw', hint = 'Plain per-window values' },
+}
+
+local GROUPING_OPTIONS = {
+	{ value = true, short = 'Grouped', label = 'Grouped', hint = 'Allies kept together' },
+	{ value = false, short = 'Flat', label = 'Flat', hint = 'Everyone in one list' },
+}
+
+local CURVE_OPTIONS = {
+	{ value = 0, short = 'Sharp', label = 'Sharp', hint = 'Straight lines between windows' },
+	{ value = 1, short = 'Curved', label = 'Curved', hint = 'Rounded through every window' },
+	{ value = 2, short = 'Smooth', label = 'Smooth', hint = 'Evens out short spikes' },
+	{ value = 3, short = 'Smoother', label = 'Smoother', hint = 'Only the trend' },
+}
+
+local AGGREGATION_HINTS = { [1] = 'Finest steps', [8] = 'Coarsest steps' }
+
+local function selectedIndex(options, value)
+	for i = 1, #options do
+		if options[i].value == value then
+			return i
+		end
+	end
+	return 1
+end
+
+local function dropdown(id, caption, options, value)
+	return { id = id, caption = caption, options = options, selected = selectedIndex(options, value) }
+end
+
+--- Window sizes worth offering: those that still leave at least two windows to draw. The
+--- current size always stays listed so the dropdown can show it.
+--- @param rawWindowCount number Engine snapshot windows before aggregation (0 = unknown yet)
+--- @param current number
+--- @return table[] options
+function Controls.AggregationOptions(rawWindowCount, current)
+	local options = {}
+	for _, level in ipairs(Controls.AGGREGATION_LEVELS) do
+		if rawWindowCount == 0 or rawWindowCount / level >= 2 or level == current then
+			options[#options + 1] = { value = level, short = level .. '\195\151', label = level .. '\195\151', hint = AGGREGATION_HINTS[level] }
+		end
+	end
+	return options
+end
+
+--- "All teams" first, then each ally team in ID order.
+--- @param allyIDs number[]
+--- @return table[] options
+function Controls.AllyTeamOptions(allyIDs)
+	local sorted = {}
+	for i = 1, #allyIDs do
+		sorted[i] = allyIDs[i]
+	end
+	table.sort(sorted)
+	local options = { { value = false, short = 'All', label = 'All teams', hint = 'Every ally team' } }
+	for _, allyID in ipairs(sorted) do
+		local name = 'Team ' .. (allyID + 1)
+		options[#options + 1] = { value = allyID, short = name, label = name }
+	end
+	return options
+end
+
+--- The header dropdowns in display order. The ally team one only appears with two or more
+--- ally teams to choose from.
+--- @param state table graphMode, graphDeflated, groupByAlly, selectedAllyTeam, windowAggregation,
+--- curveSmoothing
+--- @param allyIDs number[] Ally teams with stats
+--- @param rawWindowCount number
+--- @return table[] dropdowns { id, caption, options, selected }
+function Controls.Dropdowns(state, allyIDs, rawWindowCount)
+	local list = {
+		dropdown('graphMode', 'Graph', GRAPH_MODE_OPTIONS, state.graphMode),
+		dropdown('graphDeflated', 'Graph values', DEFLATION_OPTIONS, state.graphDeflated),
+		dropdown('groupByAlly', 'Order', GROUPING_OPTIONS, state.groupByAlly),
+	}
+	if #allyIDs > 1 then
+		-- `false` stands for "all": nil cannot sit in an option's value field.
+		list[#list + 1] = dropdown('selectedAllyTeam', 'Graph shows', Controls.AllyTeamOptions(allyIDs), state.selectedAllyTeam or false)
+	end
+	list[#list + 1] = dropdown('windowAggregation', 'Window size',
+		Controls.AggregationOptions(rawWindowCount, state.windowAggregation), state.windowAggregation)
+	list[#list + 1] = dropdown('curveSmoothing', 'Curves', CURVE_OPTIONS, state.curveSmoothing)
+	return list
+end
+
+--- A stat clicked in the tabs or the table header. A new stat becomes active and sorts the table
+--- descending by it. Clicking the active stat again cycles its sort: descending, ascending, off
+--- (off sorts by contribution index). Graph-only stats have no column, so they never sort.
+--- @return string activeStat
+--- @return string|nil sortKey
+--- @return boolean sortAscending
+function Controls.SelectStat(activeStat, sortKey, sortAscending, key)
+	local graphOnly = Controls.GRAPH_ONLY[key]
+	if key ~= activeStat then
+		if graphOnly then
+			return key, sortKey, false
+		end
+		return key, key, false
+	end
+	if graphOnly then
+		return activeStat, sortKey, sortAscending
+	end
+	if sortKey ~= key then
+		return activeStat, key, false
+	end
+	if not sortAscending then
+		return activeStat, key, true
+	end
+	return activeStat, nil, false
+end
+
+return Controls
