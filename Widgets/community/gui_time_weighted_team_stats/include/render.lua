@@ -309,7 +309,7 @@ end
 --- the caller stretches them over the graph's width, so now stays at its right edge as the
 --- window in progress grows, without rebuilding them.
 --- @param shape table|nil From GraphModel.Build
---- @param info table colors (by band), overlay
+--- @param info table colors (by band; alpha scales the opacity), overlay
 --- @param only number|nil The one band to draw; nil: all
 function Render.GraphBands(ctx, L, shape, info, first, last, only)
 	if not shape then
@@ -337,11 +337,11 @@ function Render.GraphBands(ctx, L, shape, info, first, last, only)
 			up[k] = g.y2 - band.up[offset + k] * gh
 		end
 		if info.overlay then
-			local fill = { c[1], c[2], c[3], T.overlay.fillAlpha }
+			local fill = { c[1], c[2], c[3], T.overlay.fillAlpha * c[4] }
 			Paint.Band(xs, lo, up, n, fill, fill)
-			Paint.Polyline(xs, up, n, mix(c, 1, T.overlay.lineLighten), T.overlay.lineWidth * L.gs)
+			Paint.Polyline(xs, up, n, mix(c, 1, T.overlay.lineLighten, c[4]), T.overlay.lineWidth * L.gs)
 		else
-			local fill = { c[1], c[2], c[3], T.band.alpha }
+			local fill = { c[1], c[2], c[3], T.band.alpha * c[4] }
 			Paint.Band(xs, lo, up, n, fill, fill)
 		end
 	end

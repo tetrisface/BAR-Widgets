@@ -44,15 +44,38 @@ local function dropdown(id, caption, options, value)
 	return { id = id, caption = caption, options = options, selected = selectedIndex(options, value) }
 end
 
---- Window sizes worth offering: those with at least one complete window, which with the live
---- point makes two to draw. The current size always stays listed so the dropdown can show it.
+-- Complete windows a size needs before the stats run at it: fewer leave the graph hardly a shape.
+local MIN_WINDOWS = 4
+
+local function hasShape(rawWindowCount, level)
+	return rawWindowCount >= level * MIN_WINDOWS
+end
+
+--- The window size the stats run at: the chosen one once it has enough complete windows, until
+--- then the largest smaller one that has, and the finest before any has. Early in a game the
+--- graph steps up through the sizes instead of waiting for the chosen one.
+--- @param rawWindowCount number Engine snapshot intervals before aggregation
+--- @param chosen number
+--- @return number size
+function Controls.Aggregation(rawWindowCount, chosen)
+	local size = Controls.AGGREGATION_LEVELS[1]
+	for _, level in ipairs(Controls.AGGREGATION_LEVELS) do
+		if level <= chosen and hasShape(rawWindowCount, level) then
+			size = level
+		end
+	end
+	return size
+end
+
+--- Window sizes worth offering: those the stats can run at already. The current size always
+--- stays listed so the dropdown can show it.
 --- @param rawWindowCount number Engine snapshot intervals before aggregation (0 = unknown yet)
 --- @param current number
 --- @return table[] options
 function Controls.AggregationOptions(rawWindowCount, current)
 	local options = {}
 	for _, level in ipairs(Controls.AGGREGATION_LEVELS) do
-		if rawWindowCount == 0 or rawWindowCount >= level or level == current then
+		if rawWindowCount == 0 or hasShape(rawWindowCount, level) or level == current then
 			options[#options + 1] = { value = level, short = level .. '\195\151', label = level .. '\195\151', hint = AGGREGATION_HINTS[level] }
 		end
 	end

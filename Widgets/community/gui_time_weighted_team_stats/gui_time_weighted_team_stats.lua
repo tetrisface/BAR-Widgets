@@ -580,16 +580,24 @@ local function LiveTick()
 			raw[key] = value
 		end
 	end
+	-- Before the first complete window the graph starts at the window's start, level with the live
+	-- point: two knots, so it draws from the first update.
+	local first = windowCount + 1
+	local at = math_max(first, 2)
 	for _, group in ipairs(inProgress.groups) do
-		local at = group.windowCount + 1
 		Live.Totals(group, inProgress.partial, fraction, cache.shares, cache.deflated)
-		Live.Point(group, inProgress.trailing, at, cache.perWindowRaw, cache.perWindowShares, cache.perWindowDeflated)
+		for w = first, at do
+			Live.Point(group, inProgress.trailing, w, cache.perWindowRaw, cache.perWindowShares, cache.perWindowDeflated)
+		end
 		for _, teamID in ipairs(group.teamIDs) do
 			StatsEngine.Efficiency(cache.shares[teamID], group.n, cache.efficiency[teamID])
-			PerWindowRatios(teamID, at)
+			for w = first, at do
+				PerWindowRatios(teamID, w)
+			end
 		end
 	end
-	windowFrames[windowCount + 1] = frame
+	windowFrames[first] = inProgress.window.startFrame
+	windowFrames[at] = frame
 	inProgress.fraction = fraction
 end
 
@@ -615,19 +623,20 @@ local function RecomputeStats()
 
 			local snapshots, deltas = history.snapshots, history.deltas
 			inProgress.snapshots[teamID] = snapshots
+			local size = Controls.Aggregation(#deltas, windowAggregation)
 			-- Complete windows only. At 1x they are the cached deltas themselves, all complete.
-			local complete = math_floor(#deltas / windowAggregation)
-			local windows = StatsEngine.AggregateDeltas(deltas, windowAggregation)
+			local complete = math_floor(#deltas / size)
+			local windows = StatsEngine.AggregateDeltas(deltas, size)
 			for w = #windows, complete + 1, -1 do
 				windows[w] = nil
 			end
 			allDeltas[teamID] = windows
 			snapshotDeltaCount = #deltas
-			local startIndex = complete * windowAggregation + 1
+			local startIndex = complete * size + 1
 			inProgress.window = inProgress.window or {
 				startIndex = startIndex,
 				startFrame = snapshots[startIndex].frame,
-				length = windowAggregation * STATS_PERIOD_FRAMES,
+				length = size * STATS_PERIOD_FRAMES,
 			}
 
 			-- Cache team info, preserving the previously known name if the current lookup returns a fallback
@@ -657,9 +666,12 @@ local function RecomputeStats()
 		table.mergeInPlace(cache.shares, shares)
 		table.mergeInPlace(cache.efficiency, efficiency)
 		table.mergeInPlace(cache.deflated, deflated)
-		table.mergeInPlace(cache.perWindowShares, perWindowShares)
-		table.mergeInPlace(cache.perWindowRaw, perWindowRaw)
-		table.mergeInPlace(cache.perWindowDeflated, perWindowDeflated)
+		-- Replaced, not merged: after a step up to a larger window size the series are shorter, and a
+		-- merge would keep the old ones' tail.
+		for teamID in pairs(perWindowRaw) do
+			cache.perWindowShares[teamID], cache.perWindowRaw[teamID], cache.perWindowDeflated[teamID] =
+				perWindowShares[teamID], perWindowRaw[teamID], perWindowDeflated[teamID]
+		end
 
 		-- Extract window frames from first team's deltas
 		if #teamIDs > 0 then
@@ -973,7 +985,7 @@ local function BuildGraph()
 	graphShape, graphTail = nil, nil
 	graphTeamsInDrawOrder, graphAllyGroups = {}, {}
 
-	local wc = windowCount + (inProgress.window and 1 or 0)
+	local wc = inProgress.window and math_max(windowCount + 1, 2) or windowCount
 	if wc < 2 then
 		return
 	end
@@ -1183,9 +1195,12 @@ local function PanelView()
 end
 
 local function GraphInfo()
+	-- Faded until the first complete window: until then the bands are flat, the start of the game
+	-- level with now.
+	local alpha = windowCount > 0 and 1 or Theme.band.provisional
 	local colors = {}
 	for i, team in ipairs(graphTeamsInDrawOrder) do
-		colors[i] = { team.r, team.g, team.b, 1 }
+		colors[i] = { team.r, team.g, team.b, alpha }
 	end
 	-- With more than two ally teams their share lines replace the scale: a level would read as a share.
 	local yLabels
@@ -1540,7 +1555,7 @@ function widget:Update()
 		if graphVisible and graphShape then
 			if BuildGraphTail() then
 				stale.live = true
-				stale.tag = stale.tag or graphHoverIndex == graphWindowCount
+				stale.tag = stale.tag or (graphHoverIndex or 0) > windowCount -- a knot the live update moved
 				stale.front = stale.front or graphMode == 'normalized' -- share lines at now
 			else
 				graphDirty = true -- a new top edge rescales every window: next frame
