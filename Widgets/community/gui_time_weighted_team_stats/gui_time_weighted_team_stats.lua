@@ -75,18 +75,17 @@ local function GetGaiaAllyTeamID()
 	return select(6, spGetTeamInfo(gaiaTeamID, false))
 end
 
+--- An ally team in the game whose stats are readable: a spectator's Player View reads only the
+--- viewed ally team's, as players read only their own, until the game is over.
 local function IsSelectableAllyTeam(allyID)
 	if allyID == nil then
 		return true
 	end
-
-	local gaiaAllyID = GetGaiaAllyTeamID()
-	for _, liveAllyID in ipairs(spGetAllyTeamList()) do
-		if liveAllyID == allyID and liveAllyID ~= gaiaAllyID then
-			return true
-		end
+	if allyID == GetGaiaAllyTeamID() then
+		return false
 	end
-	return false
+	local teams = spGetTeamList(allyID)
+	return teams ~= nil and teams[1] ~= nil and spGetTeamStatsHistory(teams[1]) ~= nil
 end
 
 local function HasSelectableAllyTeams()
@@ -324,6 +323,7 @@ local graphTail -- the shape from the first gap the live point bends, rebuilt on
 local graphMaxVal = 0 -- Y-axis max of the current shape, for the axis and crosshair labels
 local graphWindowCount = 0 -- knots drawn: the complete windows and the live point
 local graphTeamsInDrawOrder = {} -- bottom-to-top for stacked graphs; first-to-last for overlay graphs
+local graphAllyGroups = {} -- { first, last } bands of each ally team, bottom to top, while allies are kept together
 
 -- Number formatting
 local function FormatSI(value)
@@ -598,7 +598,6 @@ end
 local function RecomputeStats()
 	local allHistories = CollectTeamHistories()
 
-	local prevAllyTeams = cache.allyTeams
 	local prevTeamInfo = cache.teamInfo
 
 	cache.allyTeams = {}
@@ -607,15 +606,12 @@ local function RecomputeStats()
 	inProgress.groups = {}
 	inProgress.window = nil
 
-	local freshTeams = {} -- teamID -> allyID for teams seen in this pass
-
 	for allyID, teamHistories in pairs(allHistories) do
 		local teamIDs = {}
 		local allDeltas = {}
 
 		for teamID, history in pairs(teamHistories) do
 			teamIDs[#teamIDs + 1] = teamID
-			freshTeams[teamID] = allyID
 
 			local snapshots, deltas = history.snapshots, history.deltas
 			inProgress.snapshots[teamID] = snapshots
@@ -677,32 +673,10 @@ local function RecomputeStats()
 		end
 	end
 
-	-- Re-add departed teams so their stats remain visible after they leave.
-	-- cache.shares/cache.rawTotals etc. are per-teamID tables that persist across
-	-- calls, so the data is still there — we just need to keep them in the ally group.
-	-- Merge fresh team info (active teams) into prev, so fresh wins and departed fill gaps.
+	-- Only teams whose stats are readable are shown: a frozen team beside live ones would skew
+	-- every share. Their names are kept, so a name lookup that falls back can reuse them.
 	table.mergeInPlace(prevTeamInfo, cache.teamInfo)
 	cache.teamInfo = prevTeamInfo
-
-	local allyGroupIndex = {}
-	for i, allyInfo in ipairs(cache.allyTeams) do
-		allyGroupIndex[allyInfo.allyID] = i
-	end
-	for _, prevAllyInfo in ipairs(prevAllyTeams) do
-		for _, teamID in ipairs(prevAllyInfo.teamIDs) do
-			if not freshTeams[teamID] and cache.shares[teamID] then
-				local allyID = prevAllyInfo.allyID
-				local groupIdx = allyGroupIndex[allyID]
-				if groupIdx then
-					local tids = cache.allyTeams[groupIdx].teamIDs
-					tids[#tids + 1] = teamID
-				else
-					cache.allyTeams[#cache.allyTeams + 1] = { allyID = allyID, teamIDs = { teamID } }
-					allyGroupIndex[allyID] = #cache.allyTeams
-				end
-			end
-		end
-	end
 
 	-- Compute per-window ratio stats from raw and share data.
 	cache.perWindowDmgPerRes = {}
@@ -881,7 +855,7 @@ local function BuildTableModel()
 		allyTeamsData = { { id = -1, players = allPlayers } }
 	end
 
-	-- nil = "All" is always valid. Validate specific ally teams against the live game list,
+	-- nil = "All" is always valid. Validate specific ally teams against the game's readable ones,
 	-- not just cached stats, because spectators can see ally teams before their stats arrive.
 	if selectedAllyTeam ~= nil then
 		local found = false
@@ -892,7 +866,8 @@ local function BuildTableModel()
 			end
 		end
 		if not found and HasSelectableAllyTeams() and not IsSelectableAllyTeam(selectedAllyTeam) then
-			selectedAllyTeam = DefaultAllyTeam()
+			local default = DefaultAllyTeam()
+			selectedAllyTeam = IsSelectableAllyTeam(default) and default or nil
 		end
 	end
 
@@ -907,8 +882,10 @@ local function BuildTableModel()
 end
 
 --- Teams for the graph in drawing order, with the series the active stat draws.
+--- @return table[] teams
+--- @return table[] groups { first, last } teams of each ally team, while allies are kept together
 local function GraphTeams()
-	local graphTeams = {}
+	local graphTeams, groups = {}, {}
 	for _, allyInfo in ipairs(cache.allyTeams) do
 		if not selectedAllyTeam or allyInfo.allyID == selectedAllyTeam then
 			for _, teamID in ipairs(allyInfo.teamIDs) do
@@ -964,7 +941,9 @@ local function GraphTeams()
 		table.sort(allyGroups, function(a, b) return a.total > b.total end)
 		graphTeams = {}
 		for _, ag in ipairs(allyGroups) do
+			local first = #graphTeams + 1
 			for _, t in ipairs(ag.teams) do graphTeams[#graphTeams + 1] = t end
+			groups[#groups + 1] = { first = first, last = #graphTeams }
 		end
 	else
 		if sortKey and sortAscending then
@@ -973,7 +952,7 @@ local function GraphTeams()
 			table.sort(graphTeams, function(a, b) return a.cumulative > b.cumulative end)
 		end
 	end
-	return graphTeams
+	return graphTeams, groups
 end
 
 --- Rebuild the end of the graph the live point bends, with the rest of the graph's scale.
@@ -992,18 +971,18 @@ end
 --- share of a gap after them.
 local function BuildGraph()
 	graphShape, graphTail = nil, nil
-	graphTeamsInDrawOrder = {}
+	graphTeamsInDrawOrder, graphAllyGroups = {}, {}
 
 	local wc = windowCount + (inProgress.window and 1 or 0)
 	if wc < 2 then
 		return
 	end
-	local graphTeams = GraphTeams()
+	local graphTeams, groups = GraphTeams()
 	if #graphTeams == 0 then
 		return
 	end
 	graphWindowCount = wc
-	graphTeamsInDrawOrder = graphTeams
+	graphTeamsInDrawOrder, graphAllyGroups = graphTeams, groups
 
 	-- Smooth between windows while they are far enough apart for straight segments to show.
 	local steps = math_max(1, math_min(6, math_floor(widgetWidth / (wc - 1) / 3)))
@@ -1077,8 +1056,9 @@ local dropdowns = {} -- Controls.Dropdowns result, in step with layout.drops
 
 -- Display lists, each rebuilt only when what it shows changes.
 local lists = {} -- display list ids by part: panel, over, graph, body, live, front, menu, tip
--- `graph` covers the graph's background, its body and its front; `live` its live end.
-local stale = { panel = true, over = true, graph = true, live = true, menu = true, tip = true }
+-- `graph` covers the graph's background and body; `live` its live end; `front` its value and
+-- share lines.
+local stale = { panel = true, over = true, graph = true, live = true, front = true, menu = true, tip = true }
 local graphInfo -- GraphInfo() of the graph as built, shared by its body and its live end
 
 -- What the cursor is over.
@@ -1087,10 +1067,11 @@ local openDrop -- index of the open dropdown
 local openMenu -- Layout.Menu result
 local menuHover -- menu item under the cursor
 local graphHoverIndex -- window under the cursor in the graph
+local graphHoverBand -- band (in draw order) under the cursor in the graph
 local crossX, crossY = 0, 0
 local crossLabel, crossLabelY = '', nil
 local crossTime = '' -- game time of the window under the crosshair
-local tip -- { title, names, values, colors, width, height }
+local hoverTag -- the hovered band's tag, from BandTag
 local drag -- { kind = 'move' | 'resize', ... }
 
 local BLUR_NAME = 'time_weighted_team_stats'
@@ -1179,7 +1160,7 @@ local function RecomputeLayout()
 	end
 
 	hoverTarget = nil
-	stale.panel, stale.over, stale.graph, stale.live, stale.tip = true, true, true, true, true
+	stale.panel, stale.over, stale.graph, stale.live, stale.tag = true, true, true, true, true
 	blurStale = true
 	if openDrop then
 		OpenMenu(openDrop)
@@ -1197,6 +1178,7 @@ local function PanelView()
 		sortAscending = sortAscending,
 		viewMode = viewMode,
 		rows = tableRows,
+		graphTeam = graphHoverBand and graphTeamsInDrawOrder[graphHoverBand] and graphTeamsInDrawOrder[graphHoverBand].teamID,
 	}
 end
 
@@ -1205,9 +1187,13 @@ local function GraphInfo()
 	for i, team in ipairs(graphTeamsInDrawOrder) do
 		colors[i] = { team.r, team.g, team.b, 1 }
 	end
-	local yLabels = {}
-	for i = 1, 4 do
-		yLabels[i] = graphMode == 'normalized' and ((i * 25) .. '%') or FormatSI(graphMaxVal * (i / 4))
+	-- With more than two ally teams their share lines replace the scale: a level would read as a share.
+	local yLabels
+	if graphMode ~= 'normalized' or #graphAllyGroups <= 2 then
+		yLabels = {}
+		for i = 1, 4 do
+			yLabels[i] = graphMode == 'normalized' and ((i * 25) .. '%') or FormatSI(graphMaxVal * (i / 4))
+		end
 	end
 	return { colors = colors, overlay = graphMode == 'overlay', yLabels = yLabels }
 end
@@ -1225,25 +1211,64 @@ local function KnotAt(relX)
 	return (pos - last) * 2 > fraction and graphWindowCount or graphWindowCount - 1
 end
 
---- The values in the graph's window `wIdx`, listed top to bottom as the bands are stacked.
-local function BuildTip(wIdx)
-	local names, values, colors = {}, {}, {}
-	for i = #graphTeamsInDrawOrder, 1, -1 do
-		local team = graphTeamsInDrawOrder[i]
-		local info = cache.teamInfo[team.teamID]
-		local value = team.data and team.data[wIdx]
-		if info and value ~= nil then
-			names[#names + 1] = info.name
-			values[#values + 1] = FormatSI(value)
-			colors[#colors + 1] = { info.r, info.g, info.b, 1 }
-		end
-	end
-	if #names == 0 then
+--- The share lines over the normalized graph, each a top edge labelled with the share under it:
+--- each ally team's at now, plus the hovered player's at the hovered window. With two ally
+--- teams only the bottom one's, as the top one's edge is the graph's top.
+--- @return table[]|nil lines { y (0..1 of the graph), label }, bottom to top
+local function ShareLines()
+	if graphMode ~= 'normalized' or not graphTail then
 		return nil
 	end
-	local result = { names = names, values = values, colors = colors }
-	result.width, result.height = Render.TooltipSize(ctx, layout, result)
-	return result
+	local lines = {}
+	local function add(sample, first, last)
+		local lo, up = GraphModel.EdgesAt(graphShape, graphTail, sample, first, last)
+		lines[#lines + 1] = { y = up, label = string_format('%.0f%%', (up - lo) * 100) }
+	end
+	local groups = #graphAllyGroups
+	local now = (graphWindowCount - 1) * graphTail.steps + 1
+	for i = 1, groups > 2 and groups or (groups == 2 and 1 or 0) do
+		add(now, graphAllyGroups[i].first, graphAllyGroups[i].last)
+	end
+	if graphHoverIndex and graphHoverBand then
+		add((graphHoverIndex - 1) * graphTail.steps + 1, graphHoverBand, graphHoverBand)
+		-- Their tags stack bottom to top.
+		table.sort(lines, function(a, b) return a.y < b.y end)
+	end
+	return lines
+end
+
+--- The tag on band `band` in the graph's window `wIdx`: its player, the raw window value, and
+--- where the band spans there (a Lines graph's line is a point).
+local function BandTag(wIdx, band)
+	local team = graphTeamsInDrawOrder[band]
+	local info = team and cache.teamInfo[team.teamID]
+	local value = team and team.data and team.data[wIdx]
+	if not info or value == nil then
+		return nil
+	end
+	local lo, up = GraphModel.EdgesAt(graphShape, graphTail, (wIdx - 1) * graphTail.steps + 1, band, band)
+	local tag = {
+		name = info.name,
+		value = FormatSI(value),
+		color = { info.r, info.g, info.b, 1 },
+		lo = graphMode == 'overlay' and up or lo,
+		up = up,
+	}
+	Render.FitBandTag(ctx, layout, tag)
+	return tag
+end
+
+--- Hover window `wIdx` and band `band` of the graph; nil, nil when off it. The band's tag, the
+--- share lines and the table's row follow them.
+local function SetGraphHover(wIdx, band)
+	if wIdx == graphHoverIndex and band == graphHoverBand then
+		return
+	end
+	stale.tag = true
+	stale.focus = stale.focus or band ~= graphHoverBand
+	stale.front = stale.front or graphMode == 'normalized'
+	stale.panel = stale.panel or (tableVisible and band ~= graphHoverBand)
+	graphHoverIndex, graphHoverBand = wIdx, band
 end
 
 local function UpdateHover()
@@ -1253,7 +1278,7 @@ local function UpdateHover()
 			stale.panel = true
 		end
 		CloseMenu()
-		graphHoverIndex = nil
+		SetGraphHover(nil, nil)
 		return
 	end
 
@@ -1288,15 +1313,21 @@ local function UpdateHover()
 	end
 
 	if target and target.kind == 'graph' and graphShape then
-		crossX, crossY = x, y
 		local g = layout.graph
-		local wIdx = KnotAt((x - g.x1) / (g.x2 - g.x1))
-		if wIdx ~= graphHoverIndex then
-			graphHoverIndex = wIdx
-			stale.tip = true
-		end
+		local gh = g.y2 - g.y1
+		local relX = (x - g.x1) / (g.x2 - g.x1)
+		local span = Render.GraphSpan(graphTail)
+		-- The band as drawn under the cursor, which between windows is not where either window has it.
+		local sample = GraphModel.SampleAt(graphTail, relX * span)
+		local band = GraphModel.BandAt(graphShape, graphTail, sample, (g.y2 - y) / gh,
+			graphMode == 'overlay', Theme.size.hoverReach * layout.gs / gh)
+		local knot = KnotAt(relX)
+		-- The crosshair stands on the hovered window, where its band's span and share line are
+		-- measured; the live point sits at now, the right edge.
+		crossX, crossY = math_floor(g.x1 + (g.x2 - g.x1) * math_min(knot - 1, span) / span + 0.5), y
+		SetGraphHover(knot, band)
 	else
-		graphHoverIndex = nil
+		SetGraphHover(nil, nil)
 	end
 end
 
@@ -1335,40 +1366,35 @@ end
 local function DrawGraphHover()
 	local g = layout.graph
 	local gs = layout.gs
-	if crossLabelY ~= crossY then
+	-- In the normalized graph the hovered player's share line stands in for the crosshair's level.
+	local level = graphMode ~= 'normalized'
+	if level and crossLabelY ~= crossY then
 		local relY = 1 - (crossY - g.y1) / (g.y2 - g.y1)
-		crossLabel = graphMode == 'normalized' and string_format('%.0f%%', relY * 100)
-			or (graphMaxVal > 0 and FormatSI(relY * graphMaxVal) or '0')
+		crossLabel = graphMaxVal > 0 and FormatSI(relY * graphMaxVal) or '0'
 		crossLabelY = crossY
 	end
-	if stale.tip then
+	if stale.tag then
 		local seconds = (windowFrames[graphHoverIndex] or 0) / 30
 		crossTime = string_format('%d:%02d', math_floor(seconds / 60), math_floor(seconds % 60))
-		tip = BuildTip(graphHoverIndex)
-		lists.tip = tip and ReplaceList(lists.tip, Render.Tooltip, ctx, layout, tip, tip.width, tip.height) or lists.tip
-		stale.tip = false
+		hoverTag = graphHoverBand and BandTag(graphHoverIndex, graphHoverBand)
+		stale.tag = false
 	end
-	-- The tooltip goes right of the line unless it does not fit. The time goes on the other side
-	-- if it fits there, else between the line and the tooltip, which moves aside for it.
-	local offset, gap, pad = Theme.size.tipOffset * gs, 2 * gs, 5 * gs
+	-- The band's tag goes right of the line unless it does not fit. The time goes on the other
+	-- side if it fits there, else on the tag's side, under it.
+	local gap, pad = 2 * gs, 5 * gs
 	local timeW = Render.AxisLabelWidth(ctx, gs, crossTime)
-	local tipRight = not tip or crossX + offset + tip.width <= g.x2
-	local timeLeft = tipRight
-	if tipRight and crossX - gap - timeW < g.x1 + pad then
+	local tagRight = not hoverTag or crossX + 1 + Theme.size.tagGap * gs + hoverTag.width <= g.x2
+	local timeLeft = tagRight
+	if tagRight and crossX - gap - timeW < g.x1 + pad then
 		timeLeft = false
-	elseif not tipRight and crossX + gap + timeW > g.x2 - pad then
+	elseif not tagRight and crossX + gap + timeW > g.x2 - pad then
 		timeLeft = true
 	end
-	local aside = timeLeft == tipRight and 0 or timeW + gap
-	Render.Crosshair(ctx, layout, crossX, crossY)
-	if tip then
-		local tx = tipRight and crossX + offset + aside or crossX - offset - aside - tip.width
-		glPushMatrix()
-		glTranslate(math_floor(tx), -math_floor(g.y1 + Theme.size.tipTop * gs), 0)
-		glCallList(lists.tip)
-		glPopMatrix()
+	Render.Crosshair(ctx, layout, crossX, level and crossY)
+	if hoverTag then
+		Render.BandTag(ctx, layout, crossX, hoverTag, not tagRight, timeLeft ~= tagRight)
 	end
-	Render.CrosshairLabels(ctx, layout, crossX, crossY, crossLabel, crossTime, timeLeft)
+	Render.CrosshairLabels(ctx, layout, crossX, crossY, level and crossLabel, crossTime, timeLeft)
 end
 
 local function ShowHoverTooltip()
@@ -1501,7 +1527,7 @@ function widget:Update()
 	if graphDirty then
 		BuildGraph()
 		graphDirty = false
-		stale.graph, stale.live, stale.tip = true, true, true
+		stale.graph, stale.live, stale.tag = true, true, true
 	end
 	if liveDirty then
 		-- Between snapshots the rows stay the same: only their values and order change, and only
@@ -1514,7 +1540,8 @@ function widget:Update()
 		if graphVisible and graphShape then
 			if BuildGraphTail() then
 				stale.live = true
-				stale.tip = stale.tip or graphHoverIndex == graphWindowCount
+				stale.tag = stale.tag or graphHoverIndex == graphWindowCount
+				stale.front = stale.front or graphMode == 'normalized' -- share lines at now
 			else
 				graphDirty = true -- a new top edge rescales every window: next frame
 			end
@@ -1526,6 +1553,13 @@ end
 
 function widget:PlayerChanged(playerID)
 	dataDirty = true
+	-- Player View and the viewed team decide whose stats are readable: show those at once, and
+	-- the user's own pick again once it is readable.
+	if playerID == Spring.GetMyPlayerID() then
+		selectedAllyTeam = preferredAllyTeam or DefaultAllyTeam()
+		RecomputeStats()
+		graphDirty = true
+	end
 end
 
 function widget:GameFrame(frame)
@@ -1568,12 +1602,24 @@ function widget:DrawScreen()
 		lists.graph = ReplaceList(lists.graph, Render.GraphBack, ctx, layout)
 		-- The body stops where the live end starts.
 		lists.body = ReplaceList(lists.body, Render.GraphBands, ctx, layout, graphShape, graphInfo, 1, graphTail and graphTail.firstSample)
-		lists.front = ReplaceList(lists.front, Render.GraphFront, ctx, layout, graphInfo)
 		stale.graph = false
+		stale.front = true
+		stale.focus = true
+	end
+	if layout.graph and (stale.front or not lists.front) then
+		lists.front = ReplaceList(lists.front, Render.GraphFront, ctx, layout, graphInfo, ShareLines())
+		stale.front = false
 	end
 	if layout.graph and (stale.live or not lists.live) then
 		lists.live = ReplaceList(lists.live, Render.GraphBands, ctx, layout, graphTail, graphInfo)
 		stale.live = false
+		stale.focus = true
+	end
+	-- The hovered band again, drawn over the others dimmed.
+	if layout.graph and graphHoverBand and stale.focus then
+		lists.focusBody = ReplaceList(lists.focusBody, Render.GraphBands, ctx, layout, graphShape, graphInfo, 1, graphTail and graphTail.firstSample, graphHoverBand)
+		lists.focusLive = ReplaceList(lists.focusLive, Render.GraphBands, ctx, layout, graphTail, graphInfo, nil, nil, graphHoverBand)
+		stale.focus = false
 	end
 	if openMenu and (stale.menu or not lists.menu) then
 		lists.menu = ReplaceList(lists.menu, Render.Menu, ctx, layout, openMenu, menuHover)
@@ -1588,11 +1634,17 @@ function widget:DrawScreen()
 		if graphTail then
 			-- The bands sit in time; stretched over the graph's width, now stays at its right edge.
 			local g = layout.graph
+			local span = Render.GraphSpan(graphTail)
 			glPushMatrix()
 			glTranslate(g.x1, 0, 0)
-			gl.Scale((g.x2 - g.x1) / Render.GraphSpan(graphTail), 1, 1)
+			gl.Scale((g.x2 - g.x1) / span, 1, 1)
 			glCallList(lists.body)
 			glCallList(lists.live)
+			if graphHoverBand then
+				Paint.Rect(0, g.y1, span, g.y2, Theme.color.graphDim)
+				glCallList(lists.focusBody)
+				glCallList(lists.focusLive)
+			end
 			glPopMatrix()
 		end
 		glCallList(lists.front)

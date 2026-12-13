@@ -39,6 +39,7 @@ Theme.color = {
 	graphFill = { 0, 0, 0, 0.3 },
 	grid = white(0.11),
 	valueLine = white(0.24),
+	shareLine = white(0.62),
 	axisText = white(0.8),
 	axisFill = { 0, 0, 0, 0.48 },
 	crosshair = rgba(235, 245, 255, 0.62),
@@ -61,10 +62,7 @@ Theme.color = {
 	menuHint = rgba(183, 192, 203, 0.55),
 	menuItemHover = white(0.09),
 
-	tipFill = rgba(17, 21, 28, 0.9),
-	tipEdge = white(0.11),
-	tipName = rgba(197, 206, 216),
-	tipValue = white(1),
+	graphDim = { 0, 0, 0, 0.5 }, -- over the bands but the hovered one
 
 	grip = rgba(223, 231, 238, 0.85),
 	gripShadow = { 0, 0, 0, 0.75 },
@@ -170,17 +168,10 @@ Theme.size = {
 	settingsRowGap = 4,
 	settingsChipsW = 220,
 
-	tipSize = 11.65,
-	tipPadX = 9,
-	tipPadY = 7,
-	tipLineH = 15.35,
-	tipMinW = 152,
-	tipRadius = 9,
-	tipDot = 7.35,
-	tipDotGap = 5,
-	tipColGap = 14,
-	tipOffset = 12,
-	tipTop = 4,
+	tagGap = 5, -- between the crosshair and the hovered band's tag
+	tagValueGap = 6,
+	tagDot = 3, -- radius of the dot where a hovered line crosses the crosshair
+	hoverReach = 6, -- how far off a line still hovers it, in the Lines graph
 }
 
 return Theme

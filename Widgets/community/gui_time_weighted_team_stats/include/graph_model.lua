@@ -228,4 +228,51 @@ function GraphModel.Build(teams, wc, mode, deflated, steps, smoothing, fromGap, 
 	return shape
 end
 
+--- The sample at time `pos`, in windows from the first knot, fractional between samples: where
+--- the drawing puts it, with the live point only `lastGap` into the last gap.
+--- @param shape table The live end, which holds the current lastGap
+--- @return number sample Counted over the whole graph
+function GraphModel.SampleAt(shape, pos)
+	local lastStart = shape.gaps - 1
+	if pos > lastStart then
+		pos = lastStart + (pos - lastStart) / max(shape.lastGap, 1e-3)
+	end
+	return 1 + min(max(pos, 0), shape.gaps) * shape.steps
+end
+
+-- Band `b`'s `side` ('lo' or 'up') at sample `s`, along the straight line the drawing takes
+-- between samples. The live end has the newest samples; the body still holds the ones it replaced.
+local function edge(body, tail, s, b, side)
+	local i = min(math.floor(s), tail.firstSample + tail.samples - 2)
+	local a = i >= tail.firstSample and tail or body
+	local c = i + 1 >= tail.firstSample and tail or body
+	local from = a.bands[b][side][i - a.firstSample + 1]
+	return from + (c.bands[b][side][i + 2 - c.firstSample] - from) * (s - i)
+end
+
+--- The bottom of band `first` and the top of band `last` at sample `s`.
+--- @return number lo, number up In 0..1 of the graph
+function GraphModel.EdgesAt(body, tail, s, first, last)
+	return edge(body, tail, s, first, 'lo'), edge(body, tail, s, last, 'up')
+end
+
+--- The band at height `y` (0..1 of the graph) at sample `s`: the one it lies in for stacks, the
+--- nearest line within `reach` for overlay. Nil over empty space. Allocation free.
+--- @return number|nil band
+function GraphModel.BandAt(body, tail, s, y, overlay, reach)
+	local nearest, best = nil, reach
+	for b = 1, #tail.bands do
+		local up = edge(body, tail, s, b, 'up')
+		if overlay then
+			local d = math.abs(up - y)
+			if d <= best then
+				nearest, best = b, d -- on a tie, the line drawn last: it is on top
+			end
+		elseif y < up and y >= edge(body, tail, s, b, 'lo') then
+			return b
+		end
+	end
+	return nearest
+end
+
 return GraphModel

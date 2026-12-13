@@ -206,14 +206,16 @@ local function drawTable(ctx, L, view, hover, columns)
 	for i, row in ipairs(L.rows) do
 		local data = view.rows[i]
 		if data then
-			drawRow(ctx, L, row, data, hover == row, i == #L.rows, view, columns)
+			local lit = hover == row or (view.graphTeam ~= nil and data.team_id == view.graphTeam)
+			drawRow(ctx, L, row, data, lit, i == #L.rows, view, columns)
 		end
 	end
 end
 
 --- The panel: background, header, tabs, empty note and table. The graph and the edge go on top.
 --- @param view table hasData, emptyText, graphVisible, tableVisible, activeStat, sortKey,
----   sortAscending, viewMode, rows = { { name, color, values } }
+---   sortAscending, viewMode, rows = { { team_id, name, color, values } }, graphTeam (the team
+---   hovered in the graph, whose row lights up)
 --- @param hover table|nil The layout target under the cursor
 --- @param openIndex number|nil The open dropdown
 function Render.Panel(ctx, L, view, hover, openIndex, columns)
@@ -249,6 +251,11 @@ local function AxisLabelWidth(ctx, gs, text)
 end
 Render.AxisLabelWidth = AxisLabelWidth
 
+local function AxisLabelHeight(ctx, gs)
+	local S = ctx.theme.size
+	return floor(S.graphLabelSize * gs * S.lineHeight + 2 * S.axisPadY * gs + 0.5)
+end
+
 --- A graph axis label on a dark tag, so it reads over any band colour. `ax` and `ay` pick the
 --- anchor: 0 puts the tag's left or top edge at (x, y), 1 its right or bottom edge. With
 --- `minX` and `maxX`, the tag slides to stay between them. Allocation free, as the crosshair
@@ -258,7 +265,7 @@ local function AxisLabel(ctx, gs, text, x, y, ax, ay, minX, maxX)
 	local size = S.graphLabelSize * gs
 	local padX = floor(S.axisPadX * gs + 0.5)
 	local w = AxisLabelWidth(ctx, gs, text)
-	local h = floor(size * S.lineHeight + 2 * S.axisPadY * gs + 0.5)
+	local h = AxisLabelHeight(ctx, gs)
 	local x1, y1 = floor(x - ax * w + 0.5), floor(y - ay * h + 0.5)
 	if minX then
 		x1 = max(floor(minX), min(x1, floor(maxX) - w))
@@ -303,7 +310,8 @@ end
 --- window in progress grows, without rebuilding them.
 --- @param shape table|nil From GraphModel.Build
 --- @param info table colors (by band), overlay
-function Render.GraphBands(ctx, L, shape, info, first, last)
+--- @param only number|nil The one band to draw; nil: all
+function Render.GraphBands(ctx, L, shape, info, first, last, only)
 	if not shape then
 		return
 	end
@@ -321,8 +329,8 @@ function Render.GraphBands(ctx, L, shape, info, first, last)
 	for k = 1, n do
 		xs[k] = sampleTime(shape, first + k - 1)
 	end
-	for b, band in ipairs(shape.bands) do
-		local c = info.colors[b]
+	for b = only or 1, only or #shape.bands do
+		local band, c = shape.bands[b], info.colors[b]
 		local lo, up = {}, {}
 		for k = 1, n do
 			lo[k] = g.y2 - band.lo[offset + k] * gh
@@ -339,82 +347,138 @@ function Render.GraphBands(ctx, L, shape, info, first, last)
 	end
 end
 
---- What sits over the whole graph: the value lines and their labels.
---- @param info table yLabels (4, bottom to top)
-function Render.GraphFront(ctx, L, info)
+-- Where the share lines' tags go: each hangs under its line, pushed down clear of the one above
+-- where lines run close, then pulled up clear of the one below to stay in the graph.
+-- @param shares table[] Bottom to top
+local function shareTagTops(L, shares, drop, h, gap)
+	local g = L.graph
+	local gh = g.y2 - g.y1
+	local tops = {}
+	local below = -math.huge
+	for k = #shares, 1, -1 do
+		tops[k] = max(floor(g.y2 - shares[k].y * gh + drop + 0.5), below)
+		below = tops[k] + h + gap
+	end
+	local limit = g.y2 - h
+	for k = 1, #shares do
+		tops[k] = min(tops[k], limit)
+		limit = tops[k] - h - gap
+	end
+	return tops
+end
+
+--- What sits over the whole graph: the value lines with their scale, and the share lines with
+--- their shares. A scale tag the share tags would cover gives way to them.
+--- @param info table yLabels (4, bottom to top; nil: no scale)
+--- @param shares table[]|nil { y (0..1 of the graph), label }, bottom to top
+function Render.GraphFront(ctx, L, info, shares)
 	local Paint, C = ctx.paint, ctx.theme.color
 	local g = L.graph
 	local gs = L.gs
 	local gh = g.y2 - g.y1
+	local pad, drop, gap = 5 * gs, 3 * gs, gs
+	local h = AxisLabelHeight(ctx, gs)
+	shares = shares or {}
 
-	-- The value lines sit over the bands, so the bands cannot hide them.
-	for i = 1, 3 do
-		local y = floor(g.y1 + gh * i / 4) + 0.5
-		Paint.Line(g.x1, y, g.x2, y, C.valueLine)
+	-- The lines sit over the bands, so the bands cannot hide them.
+	if info.yLabels then
+		for i = 1, 3 do
+			local y = floor(g.y1 + gh * i / 4) + 0.5
+			Paint.Line(g.x1, y, g.x2, y, C.valueLine)
+		end
+	end
+	for _, share in ipairs(shares) do
+		local y = floor(g.y2 - share.y * gh) + 0.5
+		Paint.Line(g.x1, y, g.x2, y, C.shareLine)
 	end
 
-	local pad = 5 * gs
-	for i = 1, 4 do
-		AxisLabel(ctx, gs, info.yLabels[i], g.x1 + pad, g.y2 - gh * i / 4 + 3 * gs, 0, 0)
+	local tops = shareTagTops(L, shares, drop, h, gap)
+	if info.yLabels then
+		for i = 1, 4 do
+			local top = floor(g.y2 - gh * i / 4 + drop + 0.5)
+			local covered = false
+			for _, shareTop in ipairs(tops) do
+				covered = covered or (top < shareTop + h + gap and shareTop < top + h + gap)
+			end
+			if not covered then
+				AxisLabel(ctx, gs, info.yLabels[i], g.x1 + pad, top, 0, 0)
+			end
+		end
+	end
+	for k, share in ipairs(shares) do
+		AxisLabel(ctx, gs, share.label, g.x1 + pad, tops[k], 0, 0)
 	end
 	Paint.Flush(ctx.faces, FACE_ORDER, C.outline)
 end
 
---- The crosshair's lines at (x, y). Drawn straight, every frame it shows, like its labels.
+--- The crosshair's lines at (x, y), or only the upright one without `y`. Drawn straight, every
+--- frame it shows, like its labels.
 function Render.Crosshair(ctx, L, x, y)
 	local Paint, C = ctx.paint, ctx.theme.color
 	local g = L.graph
-	local px, py = floor(x) + 0.5, floor(y) + 0.5
+	local px = floor(x) + 0.5
 	Paint.Line(px, g.y1, px, g.y2, C.crosshair)
-	Paint.Line(g.x1, py, g.x2, py, C.crosshair)
+	if y then
+		local py = floor(y) + 0.5
+		Paint.Line(g.x1, py, g.x2, py, C.crosshair)
+	end
 end
 
---- The crosshair's labels: the value at its height on the left edge, and the time beside it on
---- the bottom edge, left of the line when `timeLeft` (the side away from the tooltip). Drawn over
---- the tooltip: near the graph's right edge the time only fits where the tooltip is.
+--- The crosshair's labels: the value at its height on the left edge (none without `value`), and
+--- the time beside it on the bottom edge, left of the line when `timeLeft` (the side away from
+--- the band's tag).
 function Render.CrosshairLabels(ctx, L, x, y, value, time, timeLeft)
 	local C = ctx.theme.color
 	local g = L.graph
 	local gs = L.gs
 	local pad, gap = 5 * gs, 2 * gs
 	local px, py = floor(x) + 0.5, floor(y) + 0.5
-	AxisLabel(ctx, gs, value, g.x1 + pad, py - gap, 0, 1)
+	if value then
+		AxisLabel(ctx, gs, value, g.x1 + pad, py - gap, 0, 1)
+	end
 	AxisLabel(ctx, gs, time, timeLeft and px - gap or px + gap, g.y2 - 4 * gs, timeLeft and 1 or 0, 1, g.x1 + pad, g.x2 - pad)
 	ctx.paint.Flush(ctx.faces, FACE_ORDER, C.outline)
 end
 
---- The size of the window tooltip for these lines.
---- @param tip table names, values, colors
---- @return number width, number height
-function Render.TooltipSize(ctx, L, tip)
+--- Fit the hovered band's tag: its name cut to half the graph's width, and the tag's width.
+--- @param tag table name, value
+function Render.FitBandTag(ctx, L, tag)
 	local S = ctx.theme.size
 	local gs = L.gs
-	local size = S.tipSize * gs
-	local nameW, valueW = 0, 0
-	for i = 1, #tip.names do
-		nameW = max(nameW, ctx.measure('ui', tip.names[i], size))
-		valueW = max(valueW, ctx.measure('num', tip.values[i], size))
-	end
-	local width = max(S.tipMinW * gs, (S.tipPadX * 2 + S.tipDot + S.tipDotGap + S.tipColGap) * gs + nameW + valueW)
-	local height = (S.tipPadY * 2 + #tip.names * S.tipLineH) * gs
-	return floor(width + 0.5), floor(height + 0.5)
+	local size = S.graphLabelSize * gs
+	tag.name = Render.Fit(ctx, 'strong', tag.name, size, (L.graph.x2 - L.graph.x1) / 2)
+	tag.width = floor(ctx.measure('strong', tag.name, size) + ctx.measure('num', tag.value, size)
+		+ (2 * S.axisPadX + S.tagValueGap) * gs + 0.5)
 end
 
---- The window tooltip with its top-left corner at (0, 0).
-function Render.Tooltip(ctx, L, tip, width, height)
+--- The hovered band's tag at the crosshair `x`: its name and value beside the line, level with
+--- the band's middle there, and on a Lines graph a dot where the line crosses. Right of the line
+--- unless `left`, and above the crosshair's time when `overTime` (the time is on its side).
+--- Allocation free, as it follows the crosshair every frame.
+--- @param tag table name, value, color, width, lo and up (0..1 of the graph; equal on a line)
+function Render.BandTag(ctx, L, x, tag, left, overTime)
 	local Paint, C, S = ctx.paint, ctx.theme.color, ctx.theme.size
-	local gs = L.gs
-	Paint.RoundRect(0, 0, width, height, S.tipRadius * gs, C.tipFill)
-	Paint.RoundOutline(0, 0, width, height, S.tipRadius * gs, C.tipEdge)
-	local x, y = S.tipPadX * gs, S.tipPadY * gs
-	local lineH, size = S.tipLineH * gs, S.tipSize * gs
-	local dot = S.tipDot * gs
-	for i = 1, #tip.names do
-		local cy = y + lineH * (i - 0.5)
-		Paint.Circle(x + dot / 2, cy, dot / 2, tip.colors[i])
-		Paint.Text('ui', tip.names[i], x + dot + S.tipDotGap * gs, cy, size, C.tipName, 'vo')
-		Paint.Text('num', tip.values[i], width - x, cy, size, C.tipValue, 'rvo')
+	local g, gs = L.graph, L.gs
+	local gh = g.y2 - g.y1
+	local top, low = floor(g.y2 - tag.up * gh + 0.5), floor(g.y2 - tag.lo * gh + 0.5)
+	local px = floor(x)
+	if top == low then
+		local r = S.tagDot * gs
+		Paint.Circle(px + 0.5, top, r + 1, C.outline)
+		Paint.Circle(px + 0.5, top, r, tag.color)
 	end
+
+	local h = AxisLabelHeight(ctx, gs)
+	local w = tag.width
+	local gap = floor(S.tagGap * gs + 0.5)
+	local x1 = left and px - gap - w or px + 1 + gap
+	-- The time's tag sits on the bottom edge as CrosshairLabels places it.
+	local bottom = overTime and g.y2 - 6 * gs - h or g.y2 - gs
+	local y1 = floor(min(max((top + low - h) / 2, g.y1 + gs), bottom - h) + 0.5)
+	Paint.Tag(x1, y1, x1 + w, y1 + h, C.axisFill)
+	local size, padX = S.graphLabelSize * gs, floor(S.axisPadX * gs + 0.5)
+	Paint.Text('strong', tag.name, x1 + padX, y1 + h / 2, size, C.name, 'vo')
+	Paint.Text('num', tag.value, x1 + w - padX, y1 + h / 2, size, C.axisText, 'rvo')
 	Paint.Flush(ctx.faces, FACE_ORDER, C.outline)
 end
 
