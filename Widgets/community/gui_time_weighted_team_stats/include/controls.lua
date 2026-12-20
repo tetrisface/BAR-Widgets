@@ -2,6 +2,8 @@
 
 local Controls = {}
 
+-- Stats with no table column of their own. They are ratios per player, and ratios do not add up,
+-- so only the Lines graph offers them: a stack of them would mean nothing.
 Controls.GRAPH_ONLY = { dmgEff = true, dmgPerRes = true }
 
 Controls.AGGREGATION_LEVELS = { 1, 2, 4, 8 }
@@ -158,6 +160,32 @@ function Controls.SelectStat(activeStat, sortKey, sortAscending, key)
 		return activeStat, key, true
 	end
 	return activeStat, nil, false
+end
+
+--- The stat tabs `graphMode` offers: the stacked modes drop the graph-only stats.
+--- @param tabs table[] { key, label }
+--- @return table[] tabs
+function Controls.StatTabs(tabs, graphMode)
+	if graphMode == 'overlay' then
+		return tabs
+	end
+	local out = {}
+	for _, tab in ipairs(tabs) do
+		if not Controls.GRAPH_ONLY[tab.key] then
+			out[#out + 1] = tab
+		end
+	end
+	return out
+end
+
+--- The active stat in `graphMode`. In the stacked modes a graph-only stat gives way to damage
+--- dealt, whose normalized split shows the ally teams' damage trade.
+--- @return string activeStat
+function Controls.StatForMode(activeStat, graphMode)
+	if graphMode ~= 'overlay' and Controls.GRAPH_ONLY[activeStat] then
+		return 'damageDealt'
+	end
+	return activeStat
 end
 
 return Controls

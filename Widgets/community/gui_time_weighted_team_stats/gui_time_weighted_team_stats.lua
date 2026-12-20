@@ -503,8 +503,9 @@ end
 
 local function LoadUIState()
 	viewMode = spGetConfigString('WeightedTeamStats_ViewMode', 'time_weighted')
-	activeStat = spGetConfigString('WeightedTeamStats_ActiveStat', 'metalProduced')
 	graphMode = spGetConfigString('WeightedTeamStats_GraphMode', 'normalized')
+	-- Earlier versions stacked ratio stats, so a saved pair can be one the panel no longer offers.
+	activeStat = Controls.StatForMode(spGetConfigString('WeightedTeamStats_ActiveStat', 'metalProduced'), graphMode)
 	graphDeflated = spGetConfigString('WeightedTeamStats_GraphDeflated', 'true') == 'true'
 	tableVisible = spGetConfigString('WeightedTeamStats_TableVisible', 'false') == 'true'
 	graphVisible = spGetConfigString('WeightedTeamStats_GraphVisible', 'true') == 'true'
@@ -1162,7 +1163,7 @@ local function RecomputeLayout()
 		graphVisible = graphVisible,
 		tableVisible = tableVisible,
 		dropdowns = dropdowns,
-		tabs = STAT_TABS,
+		tabs = Controls.StatTabs(STAT_TABS, graphMode),
 		views = TABLE_VIEWS,
 		columns = TABLE_COLUMNS,
 		groupSizes = groupSizes,
@@ -1442,6 +1443,7 @@ end
 local function ApplyOption(id, value)
 	if id == 'graphMode' then
 		graphMode = value
+		activeStat = Controls.StatForMode(activeStat, value)
 	elseif id == 'graphDeflated' then
 		graphDeflated = value
 	elseif id == 'groupByAlly' then
