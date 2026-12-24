@@ -253,30 +253,24 @@ function Paint.WashEnd(stops, team)
 	return { r, g, b, a }
 end
 
-local function strip(xs, lo, hi, n, bottom, top)
+local function ribbon(ax, ay, bx, by, n, ca, cb)
 	for i = 1, n do
-		glColor(bottom[1], bottom[2], bottom[3], bottom[4])
-		glVertex(xs[i], -lo[i])
-		glColor(top[1], top[2], top[3], top[4])
-		glVertex(xs[i], -hi[i])
+		glColor(ca[1], ca[2], ca[3], ca[4])
+		glVertex(ax[i], -ay[i])
+		glColor(cb[1], cb[2], cb[3], cb[4])
+		glVertex(bx[i], -by[i])
 	end
+end
+
+--- A strip between edge a and edge b, each sampled at its own points; colours shade from `ca`
+--- on edge a to `cb` on edge b.
+function Paint.Ribbon(ax, ay, bx, by, n, ca, cb)
+	glBeginEnd(GL_TRIANGLE_STRIP, ribbon, ax, ay, bx, by, n, ca, cb)
 end
 
 --- A band between two edges sampled at xs; colours shade from `bottom` (lower edge) to `top`.
 function Paint.Band(xs, lo, hi, n, bottom, top)
-	glBeginEnd(GL_TRIANGLE_STRIP, strip, xs, lo, hi, n, bottom, top)
-end
-
-local function polyline(xs, ys, n)
-	for i = 1, n do
-		glVertex(xs[i], -ys[i])
-	end
-end
-
-function Paint.Polyline(xs, ys, n, c, width)
-	setColor(c)
-	glLineWidth(width or 1)
-	glBeginEnd(GL_LINE_STRIP, polyline, xs, ys, n)
+	Paint.Ribbon(xs, lo, xs, hi, n, bottom, top)
 end
 
 -- Icons drawn in a 12 x 12 box scaled to `size`, centred on (cx, cy).

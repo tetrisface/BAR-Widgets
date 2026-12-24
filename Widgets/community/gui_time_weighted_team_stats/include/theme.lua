@@ -84,7 +84,8 @@ Theme.washHover = {
 }
 
 -- `provisional` scales the bands' opacity before the first complete window, while they are flat.
-Theme.band = { alpha = 0.95, provisional = 0.4 }
+-- feather: screen px over which a band or line edge fades out, its anti-aliasing.
+Theme.band = { alpha = 0.95, provisional = 0.4, feather = 1 }
 Theme.overlay = { fillAlpha = 0.2, lineLighten = 0.15, lineWidth = 1.6 }
 
 Theme.size = {

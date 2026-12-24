@@ -304,10 +304,53 @@ function Render.GraphBack(ctx, L)
 	end
 end
 
+-- Scratch edges for the bands and their anti-aliasing strips. Paint reads them as it draws, so
+-- one set serves every band and every rebuild without allocating.
+local LO, UP, THICK, NX, NY, AX, AY, BX, BY, OX, OY = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+
+-- The normals of edge (xs, ys) at its samples into (nx, ny), in screen px and pointing down the
+-- screen. Each is lengthened by its miter, so a strip along them keeps its width round a bend (at
+-- most doubled, at the sharpest).
+-- @param geo table n, pxPerX (xs are in time units), g, span
+local function normals(geo, xs, ys, nx, ny)
+	local n, pxPerX = geo.n, geo.pxPerX
+	for k = 1, n do
+		local a, b = max(1, k - 1), min(n, k + 1)
+		local x1, y1 = (xs[k] - xs[a]) * pxPerX, ys[k] - ys[a]
+		local x2, y2 = (xs[b] - xs[k]) * pxPerX, ys[b] - ys[k]
+		local l1, l2 = math.sqrt(x1 * x1 + y1 * y1), math.sqrt(x2 * x2 + y2 * y2)
+		x1, y1 = l1 > 0 and x1 / l1 or 0, l1 > 0 and y1 / l1 or 0
+		x2, y2 = l2 > 0 and x2 / l2 or 0, l2 > 0 and y2 / l2 or 0
+		-- The tangent halves the bend; time runs right, so (-ty, tx) points down the screen.
+		local tx, ty = x1 + x2, y1 + y2
+		local t = math.sqrt(tx * tx + ty * ty)
+		if t < 1e-9 then
+			tx, ty, t = 1, 0, 1
+		end
+		local mx, my = -ty / t, tx / t
+		local cos = l1 > 0 and (my * x1 - mx * y1) or (my * x2 - mx * y2)
+		nx[k], ny[k] = mx / max(0.5, cos), my / max(0.5, cos)
+	end
+	return nx, ny
+end
+
+-- Edge (xs, ys) moved `by` px along its normals into (ox, oy), down the screen when positive, and
+-- kept in the graph. With `thick`, a band's thickness at each sample, it moves no further than that.
+local function along(geo, xs, ys, nx, ny, by, thick, ox, oy)
+	local pxPerX, g, span = geo.pxPerX, geo.g, geo.span
+	for k = 1, geo.n do
+		local d = thick and (by < 0 and -1 or 1) * min(math.abs(by), thick[k]) or by
+		ox[k] = min(span, max(0, xs[k] + d * nx[k] / pxPerX))
+		oy[k] = min(g.y2, max(g.y1, ys[k] + d * ny[k]))
+	end
+	return ox, oy
+end
+
 --- A shape's bands or lines over its samples `first`..`last` (counted over the whole graph;
 --- default: all the shape has). Horizontally they sit in time, in windows from the first knot:
 --- the caller stretches them over the graph's width, so now stays at its right edge as the
---- window in progress grows, without rebuilding them.
+--- window in progress grows, without rebuilding them. Edges fade out over a pixel, as the
+--- engine has no GL smoothing (gone since 104.0).
 --- @param shape table|nil From GraphModel.Build
 --- @param info table colors (by band; alpha scales the opacity), overlay
 --- @param only number|nil The one band to draw; nil: all
@@ -318,31 +361,59 @@ function Render.GraphBands(ctx, L, shape, info, first, last, only)
 	local Paint, T = ctx.paint, ctx.theme
 	local g = L.graph
 	local gh = g.y2 - g.y1
+	local f = T.band.feather
 	first = first or shape.firstSample
 	last = last or shape.firstSample + shape.samples - 1
 	local n = last - first + 1
 	if n < 2 then
 		return
 	end
+	local span = Render.GraphSpan(shape)
+	local geo = { n = n, pxPerX = (g.x2 - g.x1) / span, g = g, span = span }
 	local offset = first - shape.firstSample
 	local xs = {}
 	for k = 1, n do
 		xs[k] = sampleTime(shape, first + k - 1)
 	end
+	local lo, up = LO, UP
 	for b = only or 1, only or #shape.bands do
 		local band, c = shape.bands[b], info.colors[b]
-		local lo, up = {}, {}
 		for k = 1, n do
 			lo[k] = g.y2 - band.lo[offset + k] * gh
 			up[k] = g.y2 - band.up[offset + k] * gh
+			THICK[k] = lo[k] - up[k]
 		end
 		if info.overlay then
 			local fill = { c[1], c[2], c[3], T.overlay.fillAlpha * c[4] }
 			Paint.Band(xs, lo, up, n, fill, fill)
-			Paint.Polyline(xs, up, n, mix(c, 1, T.overlay.lineLighten, c[4]), T.overlay.lineWidth * L.gs)
+			-- The line as a strip with a fading pixel either side, as wide overall as a GL line.
+			local line = mix(c, 1, T.overlay.lineLighten, c[4])
+			local clear = { line[1], line[2], line[3], 0 }
+			local half = max(0, T.overlay.lineWidth * L.gs - f) / 2
+			local nx, ny = normals(geo, xs, up, NX, NY)
+			local ax, ay = along(geo, xs, up, nx, ny, -half, nil, AX, AY)
+			local bx, by = along(geo, xs, up, nx, ny, half, nil, BX, BY)
+			Paint.Ribbon(bx, by, ax, ay, n, line, line)
+			local ox, oy = along(geo, xs, up, nx, ny, half + f, nil, OX, OY)
+			Paint.Ribbon(ox, oy, bx, by, n, clear, line)
+			ox, oy = along(geo, xs, up, nx, ny, -half - f, nil, OX, OY)
+			Paint.Ribbon(ax, ay, ox, oy, n, line, clear)
 		else
 			local fill = { c[1], c[2], c[3], T.band.alpha * c[4] }
+			local clear = { c[1], c[2], c[3], 0 }
 			Paint.Band(xs, lo, up, n, fill, fill)
+			-- Each band fades out over the one below, drawn before it; the top one, or one drawn
+			-- alone, over what is above it too.
+			if b > 1 then
+				local nx, ny = normals(geo, xs, lo, NX, NY)
+				local ox, oy = along(geo, xs, lo, nx, ny, f, THICK, OX, OY)
+				Paint.Ribbon(ox, oy, xs, lo, n, clear, fill)
+			end
+			if b == #shape.bands or only then
+				local nx, ny = normals(geo, xs, up, NX, NY)
+				local ox, oy = along(geo, xs, up, nx, ny, -f, THICK, OX, OY)
+				Paint.Ribbon(xs, up, ox, oy, n, fill, clear)
+			end
 		end
 	end
 end
