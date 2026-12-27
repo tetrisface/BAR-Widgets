@@ -1085,7 +1085,10 @@ local crossX, crossY = 0, 0
 local crossLabel, crossLabelY = '', nil
 local crossTime = '' -- game time of the window under the crosshair
 local hoverTag -- the hovered band's tag, from BandTag
-local drag -- { kind = 'move' | 'resize', ... }
+local drag -- { kind = 'move' | 'resize' | 'scroll', ... }
+-- The table's scrollbar: seconds since the cursor moved in the panel or the rows scrolled, and
+-- where the cursor was.
+local scrollbar = { idle = math.huge, x = 0, y = 0 }
 
 local BLUR_NAME = 'time_weighted_team_stats'
 local blurList
@@ -1157,6 +1160,8 @@ local function RecomputeLayout()
 	layout = Layout.Compute({
 		width = widgetWidth,
 		heightRequest = widgetHeight,
+		maxBottom = vsy - widgetPosY,
+		scroll = layout and layout.body and layout.body.scroll,
 		scale = viewScale,
 		fontScales = { header = fontScale1, graph = fontScale2, table = fontScale3 },
 		hasData = inProgress.window ~= nil,
@@ -1495,6 +1500,13 @@ local function ClampFontScale(value)
 	return math_max(0.5, math_min(2.0, value))
 end
 
+--- Scroll the table's rows to `offset` pixels, as far as they go.
+local function ScrollTo(offset)
+	Layout.Scroll(layout, offset)
+	scrollbar.idle = 0
+	stale.rows = true
+end
+
 --------------------------------------------------------------------------------
 -- Widget callbacks
 --------------------------------------------------------------------------------
@@ -1526,7 +1538,7 @@ function widget:ViewResize(_, newY)
 end
 
 -- Dirty flags are processed here so the panel responds when paused or post-game (no GameFrame calls).
-function widget:Update()
+function widget:Update(dt)
 	if fontsDirty then
 		LoadFonts()
 		fontsDirty = false
@@ -1566,6 +1578,19 @@ function widget:Update()
 	end
 	UpdateHover()
 	UpdateBlur()
+
+	-- The scrollbar shows while the cursor moves in the panel, rests on it or drags it. It starts
+	-- to fade at once when the cursor leaves.
+	if layout and layout.scrollbar then
+		local mx, my = spGetMouseState()
+		local moved = mx ~= scrollbar.x or my ~= scrollbar.y
+		scrollbar.x, scrollbar.y = mx, my
+		if (drag and drag.kind == 'scroll') or (hoverTarget and (moved or hoverTarget.kind == 'scroll')) then
+			scrollbar.idle = 0
+		else
+			scrollbar.idle = math_max(scrollbar.idle + dt, hoverTarget and 0 or Theme.scroll.hold)
+		end
+	end
 end
 
 function widget:PlayerChanged(playerID)
@@ -1609,6 +1634,11 @@ function widget:DrawScreen()
 	if stale.panel or not lists.panel then
 		lists.panel = ReplaceList(lists.panel, Render.Panel, ctx, layout, PanelView(), hoverTarget, openDrop, TABLE_COLUMNS)
 		stale.panel = false
+		stale.rows = true -- what changes the panel can change its rows
+	end
+	if layout.body and (stale.rows or not lists.rows) then
+		lists.rows = ReplaceList(lists.rows, Render.Rows, ctx, layout, PanelView(), hoverTarget, TABLE_COLUMNS)
+		stale.rows = false
 	end
 	if stale.over or not lists.over then
 		lists.over = ReplaceList(lists.over, Render.Over, ctx, layout)
@@ -1646,6 +1676,22 @@ function widget:DrawScreen()
 	glPushMatrix()
 	glTranslate(widgetPosX, vsy - widgetPosY, 0)
 	glCallList(lists.panel)
+	local body, bar = layout.body, layout.scrollbar
+	if body then
+		-- Rows that scroll are cut at their body's edges.
+		if bar then
+			gl.Scissor(widgetPosX, vsy - widgetPosY - body.y2, layout.width, body.y2 - body.y1)
+		end
+		glCallList(lists.rows)
+		if bar then
+			gl.Scissor(false)
+			local showFor = Theme.scroll.hold + Theme.scroll.fade
+			if scrollbar.idle < showFor then
+				Render.ScrollThumb(ctx, layout, math_min(1, (showFor - scrollbar.idle) / Theme.scroll.fade),
+					hoverTarget == bar or (drag ~= nil and drag.kind == 'scroll'))
+			end
+		end
+	end
 	if layout.graph then
 		glCallList(lists.graph)
 		if graphTail then
@@ -1758,6 +1804,13 @@ function widget:MousePress(mx, my, button)
 		drag = { kind = 'resize', x = mx, y = my, width = widgetWidth, height = layout.height }
 	elseif kind == 'move' then
 		drag = { kind = 'move', x = x, y = y }
+	elseif kind == 'scroll' then
+		-- The thumb keeps its place under the cursor; pressed beside it, it first jumps there.
+		local onThumb = y >= target.thumbY1 and y < target.thumbY2
+		drag = { kind = 'scroll', grab = onThumb and y - target.thumbY1 or (target.thumbY2 - target.thumbY1) / 2 }
+		if not onThumb then
+			widget:MouseMove(mx, my)
+		end
 	elseif kind == 'toggle' then
 		Toggle(target.id)
 	elseif kind == 'close' then
@@ -1774,9 +1827,20 @@ function widget:MouseMove(mx, my)
 	if not drag then
 		return
 	end
+	if drag.kind == 'scroll' then
+		-- A new layout can come during the drag, without a scrollbar when the rows then all fit.
+		if layout.scrollbar then
+			local _, y = PanelPoint(mx, my)
+			ScrollTo(Layout.ThumbScroll(layout, y - drag.grab))
+		end
+		return
+	end
 	if drag.kind == 'move' then
+		local top = math_floor((vsy - my) - drag.y)
+		-- The panel ends at the screen's bottom edge: there, a move changes its layout.
+		layoutDirty = layoutDirty or math_max(top, widgetPosY) + layout.height >= vsy
 		widgetPosX = math_floor(mx - drag.x)
-		widgetPosY = math_floor((vsy - my) - drag.y)
+		widgetPosY = top
 		blurStale = true
 		return
 	end
@@ -1792,7 +1856,11 @@ function widget:MouseRelease()
 	if not drag then
 		return false
 	end
+	local scrolled = drag.kind == 'scroll'
 	drag = nil
+	if scrolled then
+		return true
+	end
 	loadedPositionFromConfig = true
 	loadedSizeFromConfig = true
 	SavePosition()
@@ -1801,11 +1869,19 @@ function widget:MouseRelease()
 end
 
 function widget:MouseWheel(up)
-	local _, ctrl = Spring.GetModKeyState()
-	if not ctrl then return false end
+	local _, ctrl, _, shift = Spring.GetModKeyState()
+	if not (ctrl or shift) then return false end
 	local mx, my = spGetMouseState()
 	if not widget:IsAbove(mx, my) then return false end
 	local x, y = PanelPoint(mx, my)
+
+	if not ctrl then
+		-- Shift scrolls a table too tall for the screen.
+		if not (layout.scrollbar and y >= layout.views.y1) then return false end
+		local body = layout.body
+		ScrollTo(body.scroll + (up and -1 or 1) * Theme.scroll.wheelRows * (body.rowH + body.rowGap))
+		return true
+	end
 
 	local delta = up and 0.1 or -0.1
 	if layout.views and y >= layout.views.y1 then

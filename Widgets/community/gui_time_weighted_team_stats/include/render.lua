@@ -129,24 +129,26 @@ local function drawTabs(ctx, L, view, hover)
 	end
 end
 
-local function drawRow(ctx, L, row, data, hovered, last, view, columns)
+local function drawRow(ctx, L, row, data, hovered, view, columns)
 	local Paint, T, C, S = ctx.paint, ctx.theme, ctx.theme.color, ctx.theme.size
 	local ts = L.ts
 	local W = L.width
 	local team = data.color
 	local stops = hovered and T.washHover or T.wash
 	local swatch = S.swatch * ts
-	local r = last and floor(S.corner * L.s + 0.5) or 0
+	local r = row.y2 >= L.height and floor(S.corner * L.s + 0.5) or 0
 
 	if r >= 1 then
-		-- The last row is the panel's bottom edge, so it follows the panel's rounded corners.
-		local y = row.y2 - r
+		-- A row at the panel's bottom edge, the last one or one that scrolls under it, follows the
+		-- panel's rounded corners.
+		local bottom = L.height
+		local y = max(row.y1, bottom - r)
 		Paint.Wash(0, row.y1, W, y, 0, W, stops, team)
-		Paint.Wash(r, y, W - r, row.y2, 0, W, stops, team)
+		Paint.Wash(r, y, W - r, bottom, 0, W, stops, team)
 		Paint.BottomCorner(W - r, y, r, false, Paint.WashEnd(stops, team))
 		Paint.Rect(0, row.y1, swatch, y, team)
 		if swatch > r then
-			Paint.Rect(r, y, swatch, row.y2, team)
+			Paint.Rect(r, y, swatch, bottom, team)
 		end
 		Paint.BottomCorner(r, y, r, true, team)
 	else
@@ -174,7 +176,7 @@ local function drawRow(ctx, L, row, data, hovered, last, view, columns)
 	Paint.Text('strong', name, nameX, cy, size, C.name, 'vo')
 end
 
-local function drawTable(ctx, L, view, hover, columns)
+local function drawTableHead(ctx, L, view, hover, columns)
 	local Paint, C, S = ctx.paint, ctx.theme.color, ctx.theme.size
 	local ts = L.ts
 
@@ -202,17 +204,36 @@ local function drawTable(ctx, L, view, hover, columns)
 		end
 		labelWithArrow(ctx, view, 'ui', column.label, column.key, col.x2, cy, size, ts, color, 'right')
 	end
-
-	for i, row in ipairs(L.rows) do
-		local data = view.rows[i]
-		if data then
-			local lit = hover == row or (view.graphTeam ~= nil and data.team_id == view.graphTeam)
-			drawRow(ctx, L, row, data, lit, i == #L.rows, view, columns)
-		end
-	end
 end
 
---- The panel: background, header, tabs, empty note and table. The graph and the edge go on top.
+--- The table's rows that show. Apart from the panel, as the widget cuts them at their body's
+--- edges and redraws them alone when they scroll.
+--- @param view table As for Render.Panel
+function Render.Rows(ctx, L, view, hover, columns)
+	for _, row in ipairs(L.rows) do
+		local data = view.rows[row.index]
+		if data then
+			local lit = hover == row or (view.graphTeam ~= nil and data.team_id == view.graphTeam)
+			drawRow(ctx, L, row, data, lit, view, columns)
+		end
+	end
+	ctx.paint.Flush(ctx.faces, FACE_ORDER, ctx.theme.color.outline)
+end
+
+--- The scrollbar's thumb, over the rows' right edge. Drawn straight every frame it shows, as it
+--- fades: allocation free.
+--- @param alpha number 0..1
+--- @param lit boolean Under the cursor or dragged
+function Render.ScrollThumb(ctx, L, alpha, lit)
+	local C, S = ctx.theme.color, ctx.theme.size
+	local bar = L.scrollbar
+	local x2 = L.width - floor(S.scrollInset * L.s + 0.5)
+	local width = max(2, floor(S.scrollThumb * L.s + 0.5))
+	ctx.paint.Tag(x2 - width, bar.thumbY1, x2, bar.thumbY2, lit and C.scrollThumbLit or C.scrollThumb, alpha)
+end
+
+--- The panel: background, header, tabs, empty note and the table's head. Its rows, the graph and
+--- the edge go on top.
 --- @param view table hasData, emptyText, graphVisible, tableVisible, activeStat, sortKey,
 ---   sortAscending, viewMode, rows = { { team_id, name, color, values } }, graphTeam (the team
 ---   hovered in the graph, whose row lights up)
@@ -229,7 +250,7 @@ function Render.Panel(ctx, L, view, hover, openIndex, columns)
 		Paint.Text('ui', view.emptyText, L.width / 2, middle(L.empty), S.emptySize * L.hs, C.empty, 'cvo')
 	end
 	if L.views then
-		drawTable(ctx, L, view, hover, columns)
+		drawTableHead(ctx, L, view, hover, columns)
 	end
 	Paint.Flush(ctx.faces, FACE_ORDER, C.outline)
 end

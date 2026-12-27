@@ -10,6 +10,7 @@ Raw totals lie. In a long game the last 5 minutes of eco output can make the fir
 - Three table views: **Raw** totals / **Share / %** / **Time Weighted** (inflation-adjusted)
 - Ally team selector to isolate one team in the graph; separator between ally groups in grouped table mode
 - Drag to move, resizable panel, configurable window aggregation (1x/2x/4x/8x — higher options only appear when there is enough data)
+- Big lobbies: a table too long for the screen scrolls, with Shift + mouse wheel or the bar on its right edge
 - Hover dropdowns for graph mode, values, grouping, team, window size and curve smoothness, each option explained; on a narrow panel they fold into one options menu
 - **Live**: between the engine's 15-second snapshots, the table updates every second and the graph runs right up to now
 - **Share lines**: in the normalized graph, a line marks each ally team's share right now, and the hovered player's share at the hovered time

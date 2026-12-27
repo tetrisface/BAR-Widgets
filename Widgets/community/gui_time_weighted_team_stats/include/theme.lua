@@ -64,6 +64,9 @@ Theme.color = {
 
 	graphDim = { 0, 0, 0, 0.5 }, -- over the bands but the hovered one
 
+	scrollThumb = white(0.34),
+	scrollThumbLit = white(0.62),
+
 	grip = rgba(223, 231, 238, 0.85),
 	gripShadow = { 0, 0, 0, 0.75 },
 	outline = { 0, 0, 0, 0.8 },
@@ -87,6 +90,10 @@ Theme.washHover = {
 -- feather: screen px over which a band or line edge fades out, its anti-aliasing.
 Theme.band = { alpha = 0.95, provisional = 0.4, feather = 1 }
 Theme.overlay = { fillAlpha = 0.2, lineLighten = 0.15, lineWidth = 1.6 }
+
+-- The table's scrollbar shows for `hold` seconds after the cursor moved in the panel or the rows
+-- scrolled, then fades out over `fade` seconds. A wheel notch scrolls `wheelRows` rows.
+Theme.scroll = { hold = 1, fade = 0.25, wheelRows = 3 }
 
 Theme.size = {
 	corner = 4,
@@ -143,6 +150,11 @@ Theme.size = {
 	nameMinW = 98,
 	effW = 40,
 	resW = 58,
+
+	scrollThumb = 3, -- the thumb's width
+	scrollInset = 2,
+	scrollMinThumb = 24,
+	scrollHit = 12, -- width of the strip that takes the cursor for the scrollbar
 
 	grip = 9,
 	gripLine = 2,

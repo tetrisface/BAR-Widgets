@@ -20,6 +20,7 @@ local TableHeight
 
 local TITLE = 'Time Weighted Team Stats'
 local SHORT_TITLE = 'TWTS'
+local MIN_ROWS = 3 -- rows a table too tall for the screen still shows, however low the panel sits
 
 local function addTarget(L, target)
 	local n = #L.targets + 1
@@ -155,24 +156,73 @@ local function layoutTable(L, spec, size, y)
 	L.theadCells = cells
 	y = y + theadH
 
-	local rowH = size.rowH * ts
+	-- The rows' body ends at the screen's bottom edge when the rows do not all fit above it: they
+	-- scroll in it.
+	local rowH, rowGap = size.rowH * ts, size.rowGap * ts
+	local full = TableHeight(spec, size, ts) - viewsH - theadH
+	local bottom = round(y + full)
+	local least = round(y + min(full, MIN_ROWS * (rowH + rowGap)))
+	local body = {
+		x1 = 0, y1 = y, x2 = width, y2 = max(least, min(bottom, floor(spec.maxBottom or bottom))),
+		groupSizes = spec.groupSizes, rowH = rowH, rowGap = rowGap, groupGap = size.groupGap * ts,
+	}
+	body.scrollMax = bottom - body.y2
+	L.body = body
+	if body.scrollMax > 0 then
+		-- The scrollbar's strip ends above the resize grip, which sits in the same corner.
+		local s = L.s
+		L.scrollbar = addTarget(L, {
+			kind = 'scroll', minThumb = round(size.scrollMinThumb * s),
+			x1 = width - round(size.scrollHit * s), y1 = y, x2 = width, y2 = max(y, body.y2 - round(size.gripHit * s)),
+		})
+	end
+	Layout.Scroll(L, spec.scroll or 0)
+	return body.y2
+end
+
+--- Place the table's rows, moved up by `scroll` pixels: at most as far as its body hides rows.
+--- Only the rows that show are placed; `index` is a row's place in the whole list.
+function Layout.Scroll(L, scroll)
+	local body = L.body
+	scroll = round(max(0, min(scroll, body.scrollMax)))
+	body.scroll = scroll
+
 	local rows = {}
-	for g, count in ipairs(spec.groupSizes) do
-		if g > 1 and count > 0 and #rows > 0 then
-			y = y + size.groupGap * ts
+	local index, y = 0, body.y1 - scroll
+	for g, count in ipairs(body.groupSizes) do
+		if g > 1 and count > 0 and index > 0 then
+			y = y + body.groupGap
 		end
 		for i = 1, count do
 			if i > 1 then
-				y = y + size.rowGap * ts
+				y = y + body.rowGap
 			end
-			local row = { kind = 'row', index = #rows + 1, group = g, x1 = 0, y1 = round(y), x2 = width, y2 = round(y + rowH) }
-			rows[#rows + 1] = row
-			addTarget(L, row)
-			y = y + rowH
+			index = index + 1
+			local y1, y2 = round(y), round(y + body.rowH)
+			if y2 > body.y1 and y1 < body.y2 then
+				rows[#rows + 1] = { kind = 'row', index = index, group = g, x1 = 0, y1 = y1, x2 = L.width, y2 = y2 }
+			end
+			y = y + body.rowH
 		end
 	end
 	L.rows = rows
-	return round(y)
+
+	-- The thumb is as long as the share of the rows that shows, and as far down as the scroll.
+	local bar = L.scrollbar
+	if bar then
+		local track = bar.y2 - bar.y1
+		local shown = body.y2 - body.y1
+		local length = min(track, max(bar.minThumb, round(track * shown / (shown + body.scrollMax))))
+		bar.thumbY1 = bar.y1 + round((track - length) * scroll / body.scrollMax)
+		bar.thumbY2 = bar.thumbY1 + length
+	end
+end
+
+--- The scroll that puts the top of the scrollbar's thumb at `y`.
+function Layout.ThumbScroll(L, y)
+	local bar = L.scrollbar
+	local travel = bar.y2 - bar.y1 - (bar.thumbY2 - bar.thumbY1)
+	return travel > 0 and (y - bar.y1) / travel * L.body.scrollMax or 0
 end
 
 --- Height of the views strip, the column header and the rows, as layoutTable places them.
@@ -195,7 +245,9 @@ end
 
 --- Lay the panel out.
 --- @param spec table width, heightRequest, scale, fontScales{header,graph,table}, hasData,
----   graphVisible, tableVisible, dropdowns, tabs, views, columns, groupSizes
+---   graphVisible, tableVisible, dropdowns, tabs, views, columns, groupSizes, maxBottom (the
+---   lowest y the panel may reach, the screen's bottom edge; nil: no limit), scroll (of the
+---   table's rows, in pixels)
 --- @param size table Theme sizes
 --- @param measure fun(face: string, text: string, size: number): number
 --- @return table L
@@ -236,9 +288,11 @@ function Layout.Compute(spec, size, measure)
 	local graphShown = spec.hasData and spec.graphVisible
 	local tableShown = spec.hasData and spec.tableVisible
 	if graphShown then
-		-- The graph is the one flexible part: it takes what the requested height leaves over.
+		-- The graph is the one flexible part: it takes what the requested height leaves over, down
+		-- to the screen's bottom edge.
 		local tableH = tableShown and TableHeight(spec, size, L.ts) or 0
-		local graphH = max(round(size.graphMinH * L.s), round(spec.heightRequest - y - tableH))
+		local bottom = min(spec.heightRequest, spec.maxBottom or spec.heightRequest)
+		local graphH = max(round(size.graphMinH * L.s), round(bottom - y - tableH))
 		L.graph = addTarget(L, { kind = 'graph', x1 = 0, y1 = y, x2 = L.width, y2 = y + graphH })
 		y = y + graphH
 	end
@@ -269,6 +323,15 @@ function Layout.Hit(L, x, y)
 		local t = targets[i]
 		if t.kind ~= 'move' and t.kind ~= 'panel' and inside(t, x, y) then
 			return t
+		end
+	end
+	-- A row counts only where its body shows it.
+	if L.body and inside(L.body, x, y) then
+		local rows = L.rows
+		for i = 1, #rows do
+			if inside(rows[i], x, y) then
+				return rows[i]
+			end
 		end
 	end
 	if inside(L.header, x, y) then
