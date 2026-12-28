@@ -5,7 +5,7 @@ Raw totals lie. In a long game the last 5 minutes of eco output can make the fir
 
 # **Core features**
 - **Graph** with three modes — stacked absolute (bar height = raw activity, splits = time-weighted shares), stacked normalized (always 100%), and overlay (independent player lines)
-- Graph time-weight toggle: raw per-window values vs time-weighted per-window values
+- Graph values: time-weighted or raw, and per window or **cumulative** (the running total, ending on the table's figures)
 - **Table** showing Kills, Damage, Metal, Energy, Metal excess, Energy excess, M sent, Damage efficiency, Damage efficiency per resource cost
 - Three table views: **Raw** totals / **Share / %** / **Time Weighted** (inflation-adjusted)
 - Ally team selector to isolate one team in the graph; separator between ally groups in grouped table mode

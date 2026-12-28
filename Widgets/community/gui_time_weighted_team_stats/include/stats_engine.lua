@@ -281,6 +281,43 @@ local function safeDivide(a, b)
 	return result
 end
 
+--- Damage dealt over damage received; 0 where either side is nothing to speak of.
+function StatsEngine.DamageEfficiency(dealt, received)
+	return (dealt > 0 and received >= 1) and dealt / received or 0
+end
+
+--- A stat's totals for an ally group as they stood after each complete window: raw, or time
+--- weighted, which splits the group's raw total by each team's share averaged over the windows so
+--- far. A plain sum of the time weighted windows would grow by the same amount in every window.
+--- @param perWindowRaw table teamID -> stat -> number[]
+--- @param teamIDs number[] The ally group
+--- @param key string
+--- @param windowCount number Complete windows
+--- @param weighted boolean
+--- @return table<number, number[]> totals By teamID, by window
+function StatsEngine.RunningTotals(perWindowRaw, teamIDs, key, windowCount, weighted)
+	local totals, sums = {}, {}
+	for _, teamID in ipairs(teamIDs) do
+		totals[teamID], sums[teamID] = {}, 0
+	end
+	local groupTotal, weight = 0, 0
+	for w = 1, windowCount do
+		local windowTotal = 0
+		for _, teamID in ipairs(teamIDs) do
+			windowTotal = windowTotal + perWindowRaw[teamID][key][w]
+		end
+		local deflator = weighted and math_max(windowTotal, 1) or 1
+		groupTotal = groupTotal + windowTotal
+		weight = weight + windowTotal / deflator
+		local scale = weight > 0 and groupTotal / weight or 0
+		for _, teamID in ipairs(teamIDs) do
+			sums[teamID] = sums[teamID] + perWindowRaw[teamID][key][w] / deflator
+			totals[teamID][w] = sums[teamID] * scale
+		end
+	end
+	return totals
+end
+
 --- Inter-player efficiency: damage output relative to resource consumption.
 --- "How much damage did you deal per unit of resources you consumed?"
 --- @param shareRow table<string, number> A team's shares

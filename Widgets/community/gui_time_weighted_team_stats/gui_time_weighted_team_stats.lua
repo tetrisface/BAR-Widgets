@@ -267,6 +267,10 @@ local viewMode = 'time_weighted' -- 'raw' | 'share' | 'time_weighted'
 local activeStat = 'metalProduced'
 local graphMode = 'normalized' -- 'absolute' | 'normalized' | 'overlay'
 local graphDeflated = true
+-- The graph's values as running totals instead of per window. `headroom` is the space above them
+-- in the graph, for the live updates until the next snapshot to rise into without a full rebuild.
+-- A table, as this chunk is close to Lua's limit of 200 locals.
+local running = { on = false, headroom = 1.05 }
 local smoothingMode = 'laplace' -- always laplace
 local sortKey = 'metalProduced' -- nil = sort by contribution index, or a stat key string
 local sortAscending = false
@@ -507,6 +511,7 @@ local function LoadUIState()
 	-- Earlier versions stacked ratio stats, so a saved pair can be one the panel no longer offers.
 	activeStat = Controls.StatForMode(spGetConfigString('WeightedTeamStats_ActiveStat', 'metalProduced'), graphMode)
 	graphDeflated = spGetConfigString('WeightedTeamStats_GraphDeflated', 'true') == 'true'
+	running.on = spGetConfigString('WeightedTeamStats_GraphCumulative', 'false') == 'true'
 	tableVisible = spGetConfigString('WeightedTeamStats_TableVisible', 'false') == 'true'
 	graphVisible = spGetConfigString('WeightedTeamStats_GraphVisible', 'true') == 'true'
 	windowAggregation = tonumber(spGetConfigString('WeightedTeamStats_WindowAggregation', '8')) or 8
@@ -529,6 +534,7 @@ local function SaveUIState()
 	spSetConfigString('WeightedTeamStats_ActiveStat', activeStat)
 	spSetConfigString('WeightedTeamStats_GraphMode', graphMode)
 	spSetConfigString('WeightedTeamStats_GraphDeflated', tostring(graphDeflated))
+	spSetConfigString('WeightedTeamStats_GraphCumulative', tostring(running.on))
 
 	spSetConfigString('WeightedTeamStats_TableVisible', tostring(tableVisible))
 	spSetConfigString('WeightedTeamStats_GraphVisible', tostring(graphVisible))
@@ -549,8 +555,7 @@ local function PerWindowRatios(teamID, w)
 	local shares, raw = cache.perWindowShares[teamID], cache.perWindowRaw[teamID]
 	local res = ((shares.metalUsed[w] or 0) + (shares.energyUsed[w] or 0)) / 2
 	cache.perWindowDmgPerRes[teamID][w] = res > 0 and ((shares.damageDealt[w] or 0) / res) or 0
-	local dealt, recv = raw.damageDealt[w] or 0, raw.damageReceived[w] or 0
-	cache.perWindowDmgEff[teamID][w] = (dealt > 0 and recv >= 1) and (dealt / recv) or 0
+	cache.perWindowDmgEff[teamID][w] = StatsEngine.DamageEfficiency(raw.damageDealt[w] or 0, raw.damageReceived[w] or 0)
 end
 
 --- Add the window in progress from the engine's running totals: to the table's totals as the
@@ -894,6 +899,46 @@ local function BuildTableModel()
 	tableRows = rows
 end
 
+--- End a team's running totals on the table's figure right now. The per-window live point reaches
+--- a full window back, so adding that one would count part of the last window twice.
+function running.EndAtNow(teamID, series)
+	local raw = cache.rawTotals[teamID]
+	local now
+	if activeStat == 'dmgEff' then
+		now = StatsEngine.DamageEfficiency(raw.damageDealt, raw.damageReceived)
+	else
+		now = (graphDeflated and cache.deflated[teamID] or raw)[activeStat]
+	end
+	-- Two knots before the first complete window, as in LiveTick.
+	for w = windowCount + 1, math_max(windowCount + 1, 2) do
+		series[w] = now
+	end
+end
+
+--- The active stat's running totals for an ally group: after each complete window, and now.
+--- @return table<number, number[]> series By teamID
+function running.Series(teamIDs)
+	local function totals(key, weighted)
+		return StatsEngine.RunningTotals(cache.perWindowRaw, teamIDs, key, windowCount, weighted)
+	end
+	local series
+	if activeStat == 'dmgEff' then
+		local received = totals('damageReceived', false)
+		series = totals('damageDealt', false)
+		for teamID, dealt in pairs(series) do
+			for w = 1, windowCount do
+				dealt[w] = StatsEngine.DamageEfficiency(dealt[w], received[teamID][w])
+			end
+		end
+	else
+		series = totals(activeStat, graphDeflated)
+	end
+	for teamID, data in pairs(series) do
+		running.EndAtNow(teamID, data)
+	end
+	return series
+end
+
 --- Teams for the graph in drawing order, with the series the active stat draws.
 --- @return table[] teams
 --- @return table[] groups { first, last } teams of each ally team, while allies are kept together
@@ -901,10 +946,13 @@ local function GraphTeams()
 	local graphTeams, groups = {}, {}
 	for _, allyInfo in ipairs(cache.allyTeams) do
 		if not selectedAllyTeam or allyInfo.allyID == selectedAllyTeam then
+			local totals = running.on and activeStat ~= 'dmgPerRes' and running.Series(allyInfo.teamIDs)
 			for _, teamID in ipairs(allyInfo.teamIDs) do
 				local info = cache.teamInfo[teamID]
 				local dataSource
-				if activeStat == 'dmgPerRes' then
+				if totals then
+					dataSource = totals[teamID]
+				elseif activeStat == 'dmgPerRes' then
 					dataSource = cache.perWindowDmgPerRes[teamID]
 				elseif activeStat == 'dmgEff' then
 					dataSource = cache.perWindowDmgEff[teamID]
@@ -919,7 +967,8 @@ local function GraphTeams()
 						teamID = teamID,
 						r = info.r, g = info.g, b = info.b,
 						data = dataSource,
-						rawData = isRatioStat and dataSource
+						running = totals and true,
+						rawData = (isRatioStat or totals) and dataSource
 							or (cache.perWindowRaw[teamID] and cache.perWindowRaw[teamID][activeStat]),
 					}
 				end
@@ -929,7 +978,7 @@ local function GraphTeams()
 
 	for _, team in ipairs(graphTeams) do
 		local total = 0
-		for _, v in ipairs(team.data) do total = total + (v or 0) end
+		for w = team.running and #team.data or 1, #team.data do total = total + (team.data[w] or 0) end
 		team.cumulative = total
 	end
 
@@ -972,6 +1021,11 @@ end
 --- @return boolean fits False when the live point outgrew the graph's top edge: rebuild it all
 local function BuildGraphTail()
 	local wc = graphWindowCount
+	for _, team in ipairs(graphTeamsInDrawOrder) do
+		if team.running then
+			running.EndAtNow(team.teamID, team.data)
+		end
+	end
 	if GraphModel.Scale(graphTeamsInDrawOrder, wc, graphMode, graphDeflated, wc) > graphMaxVal then
 		return false
 	end
@@ -999,7 +1053,11 @@ local function BuildGraph()
 
 	-- Smooth between windows while they are far enough apart for straight segments to show.
 	local steps = math_max(1, math_min(6, math_floor(widgetWidth / (wc - 1) / 3)))
-	graphShape = GraphModel.Build(graphTeams, wc, graphMode, graphDeflated, steps, curveSmoothing, 1, nil,
+	local top = GraphModel.Scale(graphTeams, wc, graphMode, graphDeflated)
+	if running.on and graphMode ~= 'normalized' then
+		top = top * running.headroom
+	end
+	graphShape = GraphModel.Build(graphTeams, wc, graphMode, graphDeflated, steps, curveSmoothing, 1, top,
 		inProgress.window and inProgress.fraction or 1)
 	graphMaxVal = graphShape.maxVal
 	BuildGraphTail()
@@ -1145,6 +1203,7 @@ local function RecomputeLayout()
 	dropdowns = Controls.Dropdowns({
 		graphMode = graphMode,
 		graphDeflated = graphDeflated,
+		graphCumulative = running.on,
 		groupByAlly = groupByAlly,
 		selectedAllyTeam = selectedAllyTeam,
 		windowAggregation = windowAggregation,
@@ -1451,6 +1510,8 @@ local function ApplyOption(id, value)
 		activeStat = Controls.StatForMode(activeStat, value)
 	elseif id == 'graphDeflated' then
 		graphDeflated = value
+	elseif id == 'graphCumulative' then
+		running.on = value
 	elseif id == 'groupByAlly' then
 		groupByAlly = value
 		dataDirty = true

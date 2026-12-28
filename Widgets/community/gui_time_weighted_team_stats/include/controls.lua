@@ -16,11 +16,16 @@ local GRAPH_MODE_OPTIONS = {
 
 local DEFLATION_OPTIONS = {
 	{ value = true, short = 'Weighted', label = 'Time weighted', hint = 'Adjusted for eco growth' },
-	{ value = false, short = 'Raw', label = 'Raw', hint = 'Plain per-window values' },
+	{ value = false, short = 'Raw', label = 'Raw', hint = 'Plain values' },
+}
+
+local CUMULATIVE_OPTIONS = {
+	{ value = false, short = 'Rate', label = 'Per window', hint = 'Each window on its own' },
+	{ value = true, short = 'Total', label = 'Cumulative', hint = 'Everything so far, as in the table' },
 }
 
 local GROUPING_OPTIONS = {
-	{ value = true, short = 'Grouped', label = 'Grouped', hint = 'Allies kept together' },
+	{ value = true, short = 'Group', label = 'Grouped', hint = 'Allies kept together' },
 	{ value = false, short = 'Flat', label = 'Flat', hint = 'Everyone in one list' },
 }
 
@@ -115,8 +120,8 @@ end
 
 --- The header dropdowns in display order. The ally team one only appears with two or more
 --- ally teams to choose from.
---- @param state table graphMode, graphDeflated, groupByAlly, selectedAllyTeam, windowAggregation,
---- curveSmoothing
+--- @param state table graphMode, graphDeflated, graphCumulative, groupByAlly, selectedAllyTeam,
+--- windowAggregation, curveSmoothing
 --- @param allyIDs number[] Ally teams with stats
 --- @param rawWindowCount number
 --- @return table[] dropdowns { id, caption, options, selected }
@@ -124,6 +129,7 @@ function Controls.Dropdowns(state, allyIDs, rawWindowCount)
 	local list = {
 		dropdown('graphMode', 'Graph', GRAPH_MODE_OPTIONS, state.graphMode),
 		dropdown('graphDeflated', 'Graph values', DEFLATION_OPTIONS, state.graphDeflated),
+		dropdown('graphCumulative', 'Graph counts', CUMULATIVE_OPTIONS, state.graphCumulative),
 		dropdown('groupByAlly', 'Order', GROUPING_OPTIONS, state.groupByAlly),
 	}
 	if #allyIDs > 1 then
